@@ -137,7 +137,12 @@ printf '\n--- leftover tooling in the home directory\n'
 for d in nbfc tuxedo; do
   if [ -d "$HOME/$d" ]; then echo "home directory has $d/"; else echo "no $d/ in home directory"; fi
 done
+printf '\n--- software that competes for the same knobs\n'
+printf '    thermald rewrites RAPL limits, power-profiles-daemon rewrites EPP and\n'
+printf '    the platform profile, fancontrol and nbfc drive fans. Any of these\n'
+printf '    running will undo what aorusctl sets.\n'
 run bash -c 'systemctl list-unit-files --no-pager | grep -i "nbfc\|tuxedo\|fan\|thermald\|power-profiles\|tlp"'
+run bash -c 'systemctl is-active thermald power-profiles-daemon fancontrol tlp 2>&1 | paste -sd" "'
 run bash -c 'systemctl is-active nvidia-powerd aorusctld aorusctl-web 2>&1'
 
 sec "END"
@@ -145,9 +150,14 @@ printf 'report complete\n'
 } > "$OUT" 2>&1
 
 # Scrub the two things that identify the person rather than the laptop.
+# Under sudo, $USER is usually "root", and blanking that would rewrite every
+# legitimate "root" in the file, so prefer SUDO_USER and skip common words.
+WHO="${SUDO_USER:-${USER:-}}"
+case "$WHO" in root|admin|user|"") WHO="" ;; esac
+[ -n "$WHO" ] && [ "${#WHO}" -ge 3 ] && sed -i "s/\b${WHO}\b/USER/g" "$OUT" 2>/dev/null
 HOST=$(hostname 2>/dev/null)
-[ -n "${USER:-}" ] && sed -i "s/\b${USER}\b/USER/g" "$OUT" 2>/dev/null
-[ -n "$HOST" ] && sed -i "s/\b${HOST}\b/HOSTNAME/g" "$OUT" 2>/dev/null
+case "$HOST" in localhost|"") HOST="" ;; esac
+[ -n "$HOST" ] && [ "${#HOST}" -ge 3 ] && sed -i "s/\b${HOST}\b/HOSTNAME/g" "$OUT" 2>/dev/null
 sed -i 's|/home/[^/ :]*|/home/USER|g' "$OUT" 2>/dev/null
 
 echo "Report written to: $OUT"
