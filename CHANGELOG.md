@@ -4,6 +4,33 @@ Notable changes per release. Versions follow [semver](https://semver.org):
 while the major version is 0, the command line and `config.toml` may still
 change between minor releases.
 
+## [0.2.0] - 2026-09-14
+
+### Fixed
+
+- The dashboard read CPU power limits from whichever RAPL domain happened to
+  sort last rather than the one that binds. On a machine where the MSR domain
+  reports 200 W and the MMIO domain caps at 55 W, the slider was handed 200 and
+  clamped it to its own maximum, so the handle sat pinned at the top whatever
+  the real limit was. Both the sliders and the readout now use the effective
+  limit, the lower of the two, which is what `status` already reported.
+- The GPU power slider showed the vBIOS default rather than the limit actually
+  in force, on the many laptops where `power.limit` reads N/A. It now prefers
+  the value read back from `nvidia-smi -q -d POWER`.
+
+### Changed
+
+- The profile you last applied is recorded in `/var/lib/aorusctl/active-profile`
+  and restored at boot, so switching profiles in the dashboard decides what the
+  next boot uses. Previously `aorusctl-profile.service` applied a fixed name
+  baked into the unit, so any profile chosen afterwards was lost on reboot.
+- New `aorusctl profile restore [fallback]`, which the boot unit now runs. The
+  fallback only applies on the first boot, before anything has been chosen.
+- `aorusctl-profile.service` no longer runs `reset` when it stops. At shutdown
+  that undid nothing, since fan mode and power limits do not survive a power
+  cycle, and it erased the record of which profile to restore.
+- The dashboard shows the active profile in the CPU readout.
+
 ## [0.1.0] - 2026-09-05
 
 First release. Everything below has run daily on one AORUS 16X ASG

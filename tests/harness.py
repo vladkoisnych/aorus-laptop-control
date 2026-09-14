@@ -78,6 +78,9 @@ class Rig:
     def __init__(self, *, fans=True, rapl=True, pstate=True, coretemp=True,
                  nvidia=False, config=None, root=True, dual_rapl=True):
         self.root = Path(tempfile.mkdtemp(prefix="aorusctl-test-"))
+        self._kwargs = dict(fans=fans, rapl=rapl, pstate=pstate, coretemp=coretemp,
+                            nvidia=nvidia, config=config, root=root,
+                            dual_rapl=dual_rapl)
         self.run = RunRecorder()
         self._build(fans=fans, rapl=rapl, pstate=pstate, coretemp=coretemp,
                     dual_rapl=dual_rapl)
@@ -178,6 +181,9 @@ class Rig:
         ac.PLATFORM_PROFILE = R("sys/firmware/acpi/platform_profile")
         ac.STATE_DIR = self.root / "var/lib/aorusctl"
         ac.STATE_FILE = ac.STATE_DIR / "state.json"
+        # Derived at import from the real STATE_DIR, so it has to be repointed
+        # explicitly or tests write to the machine running them.
+        ac.ACTIVE_PROFILE = ac.STATE_DIR / "active-profile"
         ac.YIELD_FLAG = self.root / "run/aorusctl-daemon-yielded"
         ac.CONFIG_FILE = Path(config) if config else REPO / "config.toml"
         ac.STATE = ac.State()
@@ -260,6 +266,9 @@ class Rig:
     def gpu(self):
         return self.ac.hw()[2]
 
+    def snapshot_effective(self):
+        return self.ac.snapshot()["cpu"]["effective"]
+
     def cli(self, *argv):
         """Run the CLI, returning (exit code, stdout+stderr)."""
         import contextlib
@@ -268,6 +277,18 @@ class Rig:
         with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
             code = self.ac.main(list(argv))
         return code, buf.getvalue()
+
+    def reboot(self):
+        """A second rig sharing this one's /var/lib, which is what a reboot is:
+        fresh hardware and a fresh process, same persisted state."""
+        other = Rig(**self._kwargs)
+        other.root_of_state = self.root
+        ac = other.ac
+        ac.STATE_DIR = self.root / "var/lib/aorusctl"
+        ac.STATE_FILE = ac.STATE_DIR / "state.json"
+        ac.ACTIVE_PROFILE = ac.STATE_DIR / "active-profile"
+        ac.STATE = ac.State()
+        return other
 
     def close(self):
         shutil.rmtree(self.root, ignore_errors=True)

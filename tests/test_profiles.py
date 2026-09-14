@@ -216,3 +216,68 @@ class TestProfileErrors(RigTest):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestProfilePersistence(RigTest):
+    """The profile you last chose has to decide what the next boot applies."""
+
+    def test_applying_records_the_profile(self):
+        write_config(self.rig, '[profiles.t]\ncpu_pl1 = 30\n')
+        self.rig.cli("profile", "apply", "t")
+        self.assertEqual(self.ac.active_profile(), "t")
+        self.assertEqual(self.ac.ACTIVE_PROFILE.read_text().strip(), "t")
+
+    def test_the_record_survives_a_reboot(self):
+        self.rig.cli("profile", "apply", "battery")
+        after = self.rig.reboot()
+        self.addCleanup(after.close)
+        self.assertEqual(after.ac.active_profile(), "battery")
+
+    def test_restore_reapplies_it(self):
+        self.rig.cli("profile", "apply", "battery")
+        after = self.rig.reboot()
+        self.addCleanup(after.close)
+        code, out = after.cli("profile", "restore", "balanced")
+        self.assertEqual(code, 0, out)
+        self.assertIn("battery", out)
+        self.assertEqual(after.fans.mode(), "silent")
+        self.assertEqual(
+            after.ac.snapshot()["cpu"]["effective"]["long_term"]["limit_w"], 20.0)
+
+    def test_restore_uses_the_fallback_on_a_first_boot(self):
+        code, out = self.rig.cli("profile", "restore", "balanced")
+        self.assertEqual(code, 0)
+        self.assertIn("balanced", out)
+        self.assertEqual(self.ac.active_profile(), "balanced")
+
+    def test_restore_with_nothing_recorded_and_no_fallback_does_nothing(self):
+        code, out = self.rig.cli("profile", "restore")
+        self.assertEqual(code, 0)
+        self.assertIn("nothing to do", out)
+        self.assertEqual(self.rig.writes, [])
+
+    def test_restore_ignores_a_profile_that_was_deleted_from_the_config(self):
+        write_config(self.rig, '[profiles.gone]\ncpu_pl1 = 30\n[profiles.kept]\ncpu_pl1 = 40\n')
+        self.rig.cli("profile", "apply", "gone")
+        write_config(self.rig, '[profiles.kept]\ncpu_pl1 = 40\n')
+        code, out = self.rig.cli("profile", "restore", "kept")
+        self.assertEqual(code, 0)
+        self.assertIn("no longer in", out)
+        self.assertIn("kept", out)
+
+    def test_reset_forgets_the_active_profile(self):
+        self.rig.cli("profile", "apply", "gaming")
+        self.rig.cli("reset")
+        self.assertIsNone(self.ac.active_profile())
+
+    def test_the_api_reports_the_active_profile_after_a_reboot(self):
+        self.rig.cli("profile", "apply", "cool")
+        after = self.rig.reboot()
+        self.addCleanup(after.close)
+        self.assertEqual(after.ac.active_profile(), "cool")
+
+    def test_list_marks_the_active_one(self):
+        self.rig.cli("profile", "apply", "silent")
+        _, out = self.rig.cli("profile", "list")
+        marked = [l for l in out.splitlines() if l.startswith("*")]
+        self.assertEqual(marked, ["* silent"])
