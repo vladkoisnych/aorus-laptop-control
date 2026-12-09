@@ -74,14 +74,41 @@ if [ -n "$SB" ]; then
 fi
 
 step "2. Checking WMI interface"
-GUID_HI="ABBC0F6F-8EA1-11D1-00A0-C90629100000"
-GUID_LO=$(echo "$GUID_HI" | tr '[:upper:]' '[:lower:]')
-if [ -e "/sys/bus/wmi/devices/$GUID_HI" ] || [ -e "/sys/bus/wmi/devices/$GUID_LO" ]; then
-  ok "Gigabyte WMBC method GUID present - the fan driver should bind"
+# The kernel names a WMI device after its GUID and adds -<instance> when the
+# GUID appears more than once. Some kernels add the suffix to every device, so
+# the bare name cannot be relied on. Case varies by firmware.
+wmi_has() {
+  local want d n
+  want=$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')
+  for d in /sys/bus/wmi/devices/*; do
+    n=$(basename "$d" | tr '[:lower:]' '[:upper:]')
+    case "$n" in "$want"|"$want"-*) return 0 ;; esac
+  done
+  return 1
+}
+if [ ! -d /sys/bus/wmi/devices ]; then
+  warn "no WMI bus at /sys/bus/wmi/devices - this kernel has no wmi driver,"
+  warn "so the fan driver cannot load. CPU and GPU control do not need it."
 else
-  warn "WMBC GUID not visible in /sys/bus/wmi/devices."
-  warn "The driver may still bind (the WMI bus enumerates lazily). If it does not,"
-  warn "run ./probe.sh and the report will say why."
+  WMI_MISSING=""
+  for g in WMBC:ABBC0F6F-8EA1-11D1-00A0-C90629100000 \
+           WMBD:ABBC0F75-8EA1-11D1-00A0-C90629100000 \
+           event:ABBC0F72-8EA1-11D1-00A0-C90629100000; do
+    name=${g%%:*}; guid=${g#*:}
+    if wmi_has "$guid"; then
+      echo "  $name $guid present"
+    else
+      echo "  $name $guid absent"
+      [ "$name" = event ] || WMI_MISSING="$WMI_MISSING $name"
+    fi
+  done
+  if [ -z "$WMI_MISSING" ]; then
+    ok "WMBC and WMBD present - the fan driver should bind"
+  else
+    warn "missing:$WMI_MISSING. The fan driver needs both WMBC and WMBD and"
+    warn "will refuse to load without them. CPU and GPU control do not use WMI"
+    warn "and still work. Run ./probe.sh for the full list of WMI devices."
+  fi
 fi
 
 step "3. Dependencies"

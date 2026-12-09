@@ -27,6 +27,7 @@ Coverage so far:
 | `test_daemon.py` | curve interpolation, hysteresis, the thermal guard, and handover |
 | `test_repo.py` | file modes, shebangs, line endings, and the systemd units |
 | `test_extension.py` | extension metadata, settings schema, and stylesheet consistency |
+| `test_wmi.py` | finding the Gigabyte WMI GUIDs under bare and suffixed device names |
 
 `test_repo.py` also keeps `VERSION` in step with `CHANGELOG.md`, so a release
 cannot be tagged against the wrong notes. CI adds a `release` job on `v*` tags

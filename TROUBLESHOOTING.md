@@ -25,8 +25,13 @@ Either the `aorus-laptop` module is not loaded, which usually means Secure Boot,
 or your firmware does not expose the Gigabyte WMI GUIDs at all. The probe report
 distinguishes the two: look for the GUID list under WMI DEVICES.
 
-If the GUIDs are missing, this driver cannot work on your machine and no amount
-of installing will change that. The CPU and GPU halves still work.
+The driver needs two of them, WMBC (`ABBC0F6F-...`) and WMBD (`ABBC0F75-...`).
+Depending on the kernel, they show up in `/sys/bus/wmi/devices` under the bare
+GUID or with an instance number on the end, such as `ABBC0F6F-...-0`. Both
+forms count.
+
+If either GUID is missing, this driver cannot work on your machine and no
+amount of installing will change that. The CPU and GPU halves still work.
 
 ## Secure Boot
 

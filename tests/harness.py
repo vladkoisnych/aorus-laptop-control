@@ -174,6 +174,7 @@ class Rig:
         R = lambda p: self.root / str(p).lstrip("/")
 
         ac.AORUS = R("sys/devices/platform/aorus_laptop")
+        ac.WMI_DEVICES = R("sys/bus/wmi/devices")
         ac.POWERCAP = R("sys/class/powercap")
         ac.PSTATE = R("sys/devices/system/cpu/intel_pstate")
         ac.CPUBASE = R("sys/devices/system/cpu")
