@@ -19,6 +19,13 @@ change between minor releases.
   in force, on the many laptops where `power.limit` reads N/A. It now prefers
   the value read back from `nvidia-smi -q -d POWER`, reusing a reading for up
   to 10 seconds, so a dashboard refresh runs one `nvidia-smi` instead of three.
+- `install.sh` only knew `apt-get`, so on Fedora and Nobara it printed
+  "command not found" and carried on without kernel headers. It now uses
+  `apt-get`, `dnf` or `pacman`, whichever is present, with each distro's
+  package names. Headers are requested for the running kernel exactly
+  (`kernel-devel-uname-r == $(uname -r)` on dnf, the kernel's own `-headers`
+  package on Arch). When none exist for that kernel, the installer says so and
+  lists the kernels that do have headers.
 
 ### Changed
 
