@@ -49,6 +49,32 @@ die()  { echo "${R}  fail${N} $*"; exit 1; }
 step() { echo; echo "${B}$*${N}"; }
 do_() { if [ "$CHECK" = 1 ]; then echo "  would run: $*"; else "$@"; fi; }
 
+# Why the kernel module was not installed, for the block at the very end.
+# Empty when it was, or when --no-driver skipped it on purpose.
+MOD_FAIL=""; MOD_WHY=""; MOD_NEXT=()
+module_failed() { MOD_FAIL=$1; MOD_WHY=$2; shift 2; MOD_NEXT=("$@"); }
+module_summary() {
+  [ -n "$MOD_FAIL" ] || return 0
+  echo
+  echo "${R}${B}Kernel module: NOT installed${N}"
+  echo "  what failed: $MOD_FAIL"
+  echo "  why:         $MOD_WHY"
+  echo "  next:"
+  local c
+  for c in "${MOD_NEXT[@]}"; do echo "    $c"; done
+  echo "  Without the module there are no fan modes, fan curves or charge limit."
+  echo "  CPU power limits, governor, EPP, platform profile and GPU control do not"
+  echo "  need it; aorusctl is installed and those work now."
+}
+# Kernels under /lib/modules that DKMS could build against, space separated.
+kernels_with_headers() {
+  local d out=""
+  for d in /lib/modules/*/build; do
+    [ -d "$d" ] && out="$out $(basename "$(dirname "$d")")"
+  done
+  printf '%s' "${out# }"
+}
+
 [ "$CHECK" = 1 ] || [ "$EUID" -eq 0 ] || die "run this with sudo"
 
 step "1. Checking the machine"
@@ -192,12 +218,9 @@ if [ "$WANT_HEADERS" = 1 ]; then
     warn "no kernel headers for the running kernel $KREL"
     warn "  DKMS builds against /lib/modules/$KREL/build, which does not exist, and"
     warn "  $PM found no headers package for this exact kernel."
-    HAVE=""
-    for d in /lib/modules/*/build; do
-      [ -d "$d" ] && HAVE="$HAVE $(basename "$(dirname "$d")")"
-    done
+    HAVE=$(kernels_with_headers)
     if [ -n "$HAVE" ]; then
-      warn "  Headers are installed for:$HAVE"
+      warn "  Headers are installed for: $HAVE"
       warn "  Fix: reboot into one of those kernels and run this installer again,"
       warn "  or install headers that match $KREL from wherever that kernel came from."
     else
@@ -284,6 +307,10 @@ step "5. Fetching the aorus-laptop driver source"
     SRC=""
     warn "could not obtain the driver source; skipping the kernel module"
     warn "for an offline install, clone it yourself and pass --driver-dir <path>"
+    module_failed "fetching the driver source" \
+      "the download failed or its checksums did not match (see step 5)" \
+      "git clone https://github.com/$DRV_REPO /tmp/gigabyte-laptop-wmi" \
+      "sudo ./install.sh --driver-dir /tmp/gigabyte-laptop-wmi"
   fi
 
 step "6. Building the kernel module (DKMS)"
@@ -304,7 +331,27 @@ step "6. Building the kernel module (DKMS)"
   }
   if [ -z "$SRC" ] && [ "$CHECK" = 0 ]; then
     DRIVER_OK=0
-    warn "no source, nothing to build"
+    warn "skipped: no driver source (step 5)"
+  elif [ "$CHECK" = 0 ] && ! command -v dkms >/dev/null; then
+    DRIVER_OK=0
+    warn "skipped: dkms is not installed (step 3)"
+    module_failed "dkms" "dkms is not installed, and step 3 could not install it" \
+      "install dkms with your package manager, then: sudo ./install.sh"
+  elif [ "$CHECK" = 0 ] && [ ! -d "/lib/modules/$KREL/build" ]; then
+    DRIVER_OK=0
+    warn "skipped: no kernel headers for $KREL (step 3)"
+    HAVE=$(kernels_with_headers)
+    NEXT=()
+    [ -n "$HAVE" ] && NEXT+=("reboot into a kernel that has headers ($HAVE), then: sudo ./install.sh")
+    case "$PM" in
+      dnf)     NEXT+=("${HAVE:+or }sudo dnf install \"$(pkg_name headers)\" && sudo ./install.sh") ;;
+      apt-get) NEXT+=("${HAVE:+or }sudo apt-get install $(pkg_name headers) && sudo ./install.sh") ;;
+      pacman)  NEXT+=("${HAVE:+or }sudo pacman -S $(pkg_name headers) && sudo ./install.sh") ;;
+      *)       NEXT+=("${HAVE:+or }install the kernel headers for $KREL, then: sudo ./install.sh") ;;
+    esac
+    module_failed "kernel headers" \
+      "DKMS builds against /lib/modules/$KREL/build, and no headers package for this exact kernel is installed or could be found" \
+      "${NEXT[@]}"
   else
   if [ "$CHECK" = 0 ]; then
     {
@@ -339,6 +386,16 @@ step "6. Building the kernel module (DKMS)"
     tail -15 "$DKMS_LOG" | sed 's/^/       /'
     warn "the tool will still install; CPU and GPU control work without the module"
     DRIVER_OK=0
+    if [ -f "$MAKE_LOG" ]; then
+      READ="less $MAKE_LOG"
+    else
+      READ="less $DKMS_LOG"
+    fi
+    module_failed "dkms $DKMS_FAILED" \
+      "DKMS stopped with an error; the full output is in $DKMS_LOG" \
+      "$READ" \
+      "fix what it reports, then: sudo ./install.sh" \
+      "or open an issue and attach $DKMS_LOG"
   fi
   fi
 
@@ -370,6 +427,8 @@ step "7. Loading the module"
     do_ install -Dm644 /dev/null /etc/modules-load.d/aorus-laptop.conf
     [ "$CHECK" = 0 ] && echo aorus_laptop > /etc/modules-load.d/aorus-laptop.conf
     ok "will load on boot (/etc/modules-load.d/aorus-laptop.conf)"
+  else
+    warn "skipped: the module was not built (step 6). Details at the end."
   fi
 else
   step "4-7. Kernel module skipped (--no-driver)"
@@ -418,7 +477,12 @@ if [ "$CHECK" = 0 ]; then
   /usr/local/bin/aorusctl status || true
 fi
 
-if [ "$CHECK" = 0 ] && [ "$NO_DRIVER" = 0 ] && [ "$SB_ON" = 1 ]; then
+if [ "$CHECK" = 0 ] && [ "$NO_DRIVER" = 0 ] && [ "$SB_ON" = 1 ] && [ "${DRIVER_OK:-0}" != 1 ]; then
+  echo
+  echo "  Secure Boot is on, but there is no module to sign yet, so the signing key"
+  echo "  is not being queued for enrollment. Re-running the installer once the"
+  echo "  module builds will do it, with the one reboot that needs."
+elif [ "$CHECK" = 0 ] && [ "$NO_DRIVER" = 0 ] && [ "$SB_ON" = 1 ]; then
   ENROLLED=0
   for c in /var/lib/shim-signed/mok.der /var/lib/dkms/mok.pub; do
     [ -f "$c" ] || continue
@@ -453,3 +517,6 @@ echo "  sudo aorusctl web        browser dashboard on http://127.0.0.1:8787"
 echo "  sudo aorusctl profile apply gaming"
 echo "  sudo aorusctl reset      undo everything aorusctl changed"
 echo "  sudo ./uninstall.sh      remove all of it"
+
+module_summary
+[ -z "$MOD_FAIL" ] || exit 1

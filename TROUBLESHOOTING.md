@@ -19,6 +19,57 @@ replaced with placeholders before the file is written, and it does not collect
 your running services, the processes using the GPU, or any serial numbers. Read
 it before attaching it to an issue if you would rather not share any of it.
 
+## The installer says the kernel module was NOT installed
+
+`install.sh` still installs `aorusctl` when the module cannot be built, then
+ends with a block naming what failed, why, and what to run next, and exits 1.
+CPU power limits, the governor, EPP, the platform profile and GPU control work
+without the module. Fan modes, fan curves and the charge limit do not.
+
+### No kernel headers for the running kernel
+
+DKMS compiles the module against `/lib/modules/$(uname -r)/build`, which comes
+from the headers package for exactly the kernel you are running. The installer
+asks for it by name:
+
+| Package manager | Headers package it installs |
+|---|---|
+| `apt-get` (Ubuntu, Debian, Mint, Pop!_OS) | `linux-headers-$(uname -r)` |
+| `dnf` (Fedora, Nobara) | `kernel-devel-uname-r == $(uname -r)` |
+| `pacman` (Arch, CachyOS, EndeavourOS) | the kernel's own package plus `-headers`, for example `linux-lts-headers` |
+
+Plain `kernel-devel` on Fedora installs headers for the newest kernel in the
+repository, which is no use if you are running an older one or a different
+build. Two common ways to end up without matching headers: a kernel update was
+installed but the machine has not rebooted into it yet, or the running kernel
+came from somewhere other than the distro's repository and has no devel package
+there.
+
+```sh
+uname -r                         # what you are running
+ls /lib/modules/*/build -d       # which kernels have headers
+```
+
+Either reboot into a kernel listed by the second command, or install headers
+for the one you are running, then run `sudo ./install.sh` again. On distros
+with none of the three package managers, install the headers, `dkms`, `make`
+and a C compiler by hand.
+
+### DKMS stopped with an error
+
+Every DKMS step writes to `/tmp/aorus-dkms-build.log`, with the command that ran
+before its output. The installer names the step that failed. For a compile
+error the full compiler output is in
+`/var/lib/dkms/aorus-laptop/<version>/build/make.log`.
+
+A new kernel can change an interface the driver uses, which shows up as a
+compile error in `make.log`. That needs a driver update, so open an issue and
+attach both logs.
+
+If an earlier install was interrupted, `dkms status` may list `aorus-laptop` as
+`added` without ever having built it. The installer removes every version it
+finds before adding its own, so running it again is enough.
+
 ## The FANS section says unavailable
 
 Either the `aorus-laptop` module is not loaded, which usually means Secure Boot,
