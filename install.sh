@@ -260,33 +260,56 @@ step "5. Fetching the aorus-laptop driver source"
   fi
 
 step "6. Building the kernel module (DKMS)"
+  DKMS_LOG=/tmp/aorus-dkms-build.log
+  # Every DKMS step goes to the log with the command that produced it, so a
+  # failure anywhere leaves something to read.
+  dkms_log() {
+    if [ "$CHECK" = 1 ]; then echo "  would run: dkms $*"; return 0; fi
+    echo "\$ dkms $*" >> "$DKMS_LOG"
+    dkms "$@" >> "$DKMS_LOG" 2>&1
+  }
+  # Versions of aorus-laptop that DKMS knows about, one per line. dkms 3 prints
+  # "aorus-laptop/0.2.0, 6.8.0-49-generic, x86_64: installed", or
+  # "aorus-laptop/0.2.0: added" before a build; dkms 2 uses commas throughout.
+  dkms_versions() {
+    dkms status -m aorus-laptop 2>/dev/null |
+      sed -nE 's#^aorus-laptop[/,] *([^,: ]+).*#\1#p' | sort -u
+  }
   if [ -z "$SRC" ] && [ "$CHECK" = 0 ]; then
     DRIVER_OK=0
     warn "no source, nothing to build"
   else
-  DKMS_ST=$(dkms status 2>/dev/null)
-  if contains "aorus-laptop" "$DKMS_ST"; then
-    OLD=$(printf '%s\n' "$DKMS_ST" | grep "^aorus-laptop" | head -1 | sed 's|^aorus-laptop[/,] *\([^,]*\).*|\1|')
-    warn "aorus-laptop/$OLD already in the DKMS tree - removing it first"
-    do_ dkms remove "aorus-laptop/$OLD" --all >/dev/null 2>&1
-    do_ rm -rf "/usr/src/aorus-laptop-$OLD"
+  if [ "$CHECK" = 0 ]; then
+    {
+      echo "aorusctl install.sh, $(date -Is)"
+      echo "kernel $(uname -r), $(dkms --version 2>&1 | head -1)"
+      echo
+    } > "$DKMS_LOG"
   fi
+  for OLD in $(dkms_versions); do
+    echo "  replacing aorus-laptop/$OLD from an earlier install"
+    dkms_log remove "aorus-laptop/$OLD" --all
+    do_ rm -rf "/usr/src/aorus-laptop-$OLD"
+  done
   do_ mkdir -p "/usr/src/aorus-laptop-$DRV_VER"
   if [ "$CHECK" = 0 ]; then
     cp "$SRC/aorus-laptop.c" "$SRC/Makefile" "/usr/src/aorus-laptop-$DRV_VER/"
     sed "s/@PKGVER@/$DRV_VER/" "$SRC/dkms.conf" > "/usr/src/aorus-laptop-$DRV_VER/dkms.conf"
   fi
+  DKMS_FAILED=""
+  for s in add build install; do
+    dkms_log "$s" -m aorus-laptop -v "$DRV_VER" || { DKMS_FAILED=$s; break; }
+  done
   if [ "$CHECK" = 1 ]; then
-    echo "  would run: dkms add/build/install -m aorus-laptop -v $DRV_VER"
     DRIVER_OK=1
-  elif dkms add     -m aorus-laptop -v "$DRV_VER" >/dev/null 2>&1 &&
-       dkms build   -m aorus-laptop -v "$DRV_VER" >/tmp/aorus-dkms-build.log 2>&1 &&
-       dkms install -m aorus-laptop -v "$DRV_VER" >>/tmp/aorus-dkms-build.log 2>&1; then
+  elif [ -z "$DKMS_FAILED" ]; then
     ok "module built and installed for kernel $(uname -r)"
     DRIVER_OK=1
   else
-    warn "DKMS build failed - see /tmp/aorus-dkms-build.log"
-    tail -15 /tmp/aorus-dkms-build.log | sed 's/^/       /'
+    warn "dkms $DKMS_FAILED failed - full log: $DKMS_LOG"
+    MAKE_LOG="/var/lib/dkms/aorus-laptop/$DRV_VER/build/make.log"
+    [ -f "$MAKE_LOG" ] && warn "compiler output: $MAKE_LOG"
+    tail -15 "$DKMS_LOG" | sed 's/^/       /'
     warn "the tool will still install; CPU and GPU control work without the module"
     DRIVER_OK=0
   fi
