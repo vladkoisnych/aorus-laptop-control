@@ -41,6 +41,14 @@ change between minor releases.
   either form in any case, and say which GUIDs are present. They also check
   for WMBD, which the driver needs alongside WMBC, as does `aorusctl` when
   explaining why fan control is unavailable.
+- When the kernel module could not be built, `install.sh` printed a warning
+  mid-way, left step 7 blank and finished with "Done." as if everything had
+  worked. It now skips the build with a reason when headers or `dkms` are
+  missing, says in step 7 why it did nothing, ends with a block naming what
+  failed, why, and the command to run next, and exits 1. It no longer queues
+  the Secure Boot key for enrollment, and the reboot that needs, when there is
+  no module to sign. TROUBLESHOOTING covers distros other than Ubuntu and
+  kernels without headers.
 
 ### Changed
 

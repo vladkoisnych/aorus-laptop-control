@@ -252,7 +252,8 @@ class TestInstallerPackages(unittest.TestCase):
     def test_apt_is_only_called_through_the_package_manager_helpers(self):
         # A bare apt-get is what printed "command not found" twice on Fedora.
         for n, line in enumerate((REPO / "install.sh").read_text().splitlines(), 1):
-            code = line.split("#", 1)[0]
+            # Quoted text is advice the installer prints, not a command it runs.
+            code = re.sub(r'"[^"]*"', '""', line.split("#", 1)[0])
             if "apt-get install" in code:
                 with self.subTest(line=n):
                     self.assertIn("apt-get) do_ apt-get install", code)
@@ -292,8 +293,16 @@ exit 0
 """
 
 
-class TestInstallerDkms(unittest.TestCase):
-    """Step 6 of install.sh, run against the fake dkms above."""
+def install_function(text, name):
+    """One shell function from install.sh, by name."""
+    start = text.index(f"{name}() {{")
+    if text[start:].split("\n", 1)[0].rstrip().endswith("}"):
+        return text[start:text.index("\n", start) + 1]
+    return text[start:text.index("\n}\n", start) + 3]
+
+
+class DkmsRig(unittest.TestCase):
+    """Runs step 6 of install.sh against the fake dkms above."""
 
     def setUp(self):
         import tempfile
@@ -317,23 +326,45 @@ class TestInstallerDkms(unittest.TestCase):
         p = self.d / "calls"
         return p.read_text().splitlines() if p.exists() else []
 
-    def step6(self, style="3", fail="", check="0"):
+    KREL = "7.3.7-201.eac.nobara.fc44.x86_64"
+
+    def modules(self, *krels):
+        """Kernels that have headers, i.e. a /lib/modules/<k>/build dir."""
+        for k in krels:
+            (self.d / "lib-modules" / k / "build").mkdir(parents=True, exist_ok=True)
+
+    def step6(self, style="3", fail="", check="0", headers=True, upto='step "7.',
+              pm="dnf", extra="", path=None):
+        if headers:
+            self.modules(self.KREL)
+        (self.d / "lib-modules").mkdir(exist_ok=True)
         text = (REPO / "install.sh").read_text()
-        block = text[text.index('step "6.'):text.index('step "7.')]
-        for real, fake in (("/tmp/aorus-dkms-build.log", self.d / "build.log"),
-                           ("/usr/src/", f"{self.d}/usr-src/"),
-                           ("/var/lib/dkms/", f"{self.d}/var-lib-dkms/")):
-            block = block.replace(real, str(fake))
+        helpers = "".join(install_function(text, n) for n in
+                          ("module_failed", "module_summary", "kernels_with_headers",
+                           "pkg_name"))
+        block = text[text.index('step "6.'):text.index(upto)]
         script = ("set -uo pipefail\n"
-                  f'CHECK={check}; SRC="{self.src}"; DRV_VER=0.2.0\n'
+                  f'CHECK={check}; SRC="{self.src}"; DRV_VER=0.2.0; KREL={self.KREL}\n'
+                  f'PM={pm}; SB_ON=0; HERE=/nonexistent\n'
+                  'R=; B=; N=; MOD_FAIL=""; MOD_WHY=""; MOD_NEXT=()\n'
                   'ok(){ echo "ok $*"; }; warn(){ echo "warn $*"; }; step(){ :; }\n'
                   'do_(){ if [ "$CHECK" = 1 ]; then echo "  would run: $*"; else "$@"; fi; }\n'
-                  + block + '\necho "DRIVER_OK=$DRIVER_OK"\n')
-        env = dict(os.environ, PATH=f"{self.d}/bin:{os.environ['PATH']}",
+                  + helpers + block + extra +
+                  '\necho "DRIVER_OK=$DRIVER_OK"\nmodule_summary\n')
+        for real, fake in (("/tmp/aorus-dkms-build.log", self.d / "build.log"),
+                           ("/usr/src/", f"{self.d}/usr-src/"),
+                           ("/var/lib/dkms/", f"{self.d}/var-lib-dkms/"),
+                           ("/lib/modules/", f"{self.d}/lib-modules/")):
+            script = script.replace(real, str(fake))
+        env = dict(os.environ, PATH=path or f"{self.d}/bin:{os.environ['PATH']}",
                    FAKE_DKMS=str(self.d), FAKE_DKMS_STYLE=style, FAKE_DKMS_FAIL=fail)
         r = subprocess.run(["bash", "-c", script], capture_output=True, text=True,
                            env=env, timeout=20)
         return r.stdout + r.stderr
+
+
+
+class TestInstallerDkms(DkmsRig):
 
     def test_a_module_left_in_the_added_state_is_removed_first(self):
         # Issue #9: "aorus-laptop/0.2.0: added" was parsed as "0.2.0: added",
@@ -412,6 +443,65 @@ class TestUninstallerDkms(unittest.TestCase):
                 r = subprocess.run(["sed", "-nE", expr], input=status + "\n",
                                    capture_output=True, text=True)
                 self.assertEqual(r.stdout.strip(), want)
+
+
+
+class TestInstallerFailsLoudly(DkmsRig):
+    """When the module cannot be built, say what failed, why, and what to run,
+    and make sure the end of the install says it too. Issue #9 got a DKMS
+    warning, an empty step 7 and a 'Done.' that read like success."""
+
+    def test_missing_headers_skip_the_build_and_name_the_way_out(self):
+        self.modules("7.3.6-200.nobara.fc44.x86_64", "7.3.7-201.nobara.fc44.x86_64")
+        out = self.step6(headers=False)
+        self.assertIn(f"warn skipped: no kernel headers for {self.KREL}", out)
+        self.assertEqual([c for c in self.calls() if not c.startswith("status")], [])
+        self.assertIn("DRIVER_OK=0", out)
+        self.assertIn("Kernel module: NOT installed", out)
+        self.assertIn("what failed: kernel headers", out)
+        self.assertIn("reboot into a kernel that has headers "
+                      "(7.3.6-200.nobara.fc44.x86_64 7.3.7-201.nobara.fc44.x86_64)", out)
+        self.assertIn(f'or sudo dnf install "kernel-devel-uname-r == {self.KREL}"', out)
+        self.assertIn("CPU power limits", out)
+
+    def test_missing_headers_with_no_other_kernel_to_boot(self):
+        out = self.step6(headers=False, pm="apt-get")
+        self.assertNotIn("reboot into", out)
+        self.assertIn(f"sudo apt-get install linux-headers-{self.KREL} && sudo ./install.sh", out)
+
+    def test_missing_dkms_is_named(self):
+        out = self.step6(path="/usr/bin:/bin")
+        if "warn skipped: dkms is not installed" not in out:
+            self.skipTest("a real dkms is installed on this machine")
+        self.assertIn("what failed: dkms", out)
+
+    def test_a_failed_build_names_the_log_to_read(self):
+        mk = self.d / "var-lib-dkms/aorus-laptop/0.2.0/build/make.log"
+        mk.parent.mkdir(parents=True)
+        mk.write_text("error\n")
+        out = self.step6(fail="build")
+        self.assertIn("what failed: dkms build", out)
+        self.assertIn(f"less {mk}", out)
+        self.assertIn(str(self.d / "build.log"), out)
+
+    def test_a_successful_build_prints_no_summary(self):
+        out = self.step6()
+        self.assertNotIn("NOT installed", out)
+
+    def test_step_7_says_why_it_did_nothing(self):
+        out = self.step6(headers=False, upto='else\n  step "4-7')
+        self.assertIn("warn skipped: the module was not built (step 6)", out)
+
+    def test_the_installer_exits_non_zero_after_the_summary(self):
+        lines = [l for l in (REPO / "install.sh").read_text().splitlines() if l.strip()]
+        self.assertEqual(lines[-2:], ["module_summary", '[ -z "$MOD_FAIL" ] || exit 1'])
+
+    def test_secure_boot_enrollment_waits_for_a_module(self):
+        text = (REPO / "install.sh").read_text()
+        i = text.index('step "10.')
+        first = text[i:text.index('step "11.', i)]
+        self.assertIn('[ "${DRIVER_OK:-0}" != 1 ]', first)
+        self.assertIn("no module to sign yet", first)
 
 
 if __name__ == "__main__":
