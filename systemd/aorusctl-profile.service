@@ -1,14 +1,18 @@
 [Unit]
-Description=Apply an aorusctl profile at boot
+Description=Restore the last aorusctl profile at boot
 After=multi-user.target
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-# Change "balanced" to whichever profile in /etc/aorusctl/config.toml you want
-# applied on every boot.
-ExecStart=/usr/local/bin/aorusctl profile apply balanced
-ExecStop=/usr/local/bin/aorusctl reset
+# Applies whichever profile was last applied, so switching profiles in the
+# dashboard is what decides the next boot. The name below is only the fallback
+# for the first boot, before anything has been chosen.
+ExecStart=/usr/local/bin/aorusctl profile restore balanced
+# No ExecStop: stopping this at shutdown would undo nothing useful, since fan
+# mode and power limits do not survive a power cycle anyway, and it would erase
+# the record of which profile to restore. Run `aorusctl reset` by hand to back
+# settings out.
 
 [Install]
 WantedBy=multi-user.target

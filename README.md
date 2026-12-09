@@ -210,7 +210,7 @@ the panel. It follows the desktop light and dark setting.
 |---|---|
 | `aorusctl-web.service` | keeps the browser dashboard up on http://127.0.0.1:8787 |
 | `aorusctld.service` | runs the software fan curve and thermal guard |
-| `aorusctl-profile.service` | applies one profile at every boot |
+| `aorusctl-profile.service` | restores the last applied profile at every boot |
 
 `--now` acts immediately as well as changing what happens at boot:
 
@@ -221,17 +221,23 @@ systemctl status aorusctl-web.service
 journalctl -u aorusctld -f
 ```
 
-The profile unit needs one extra step, since you pick which profile first. It
-ships pointing at `balanced`:
+The profile unit runs `aorusctl profile restore`, which applies whichever
+profile you applied last, from the command line or the dashboard. The record
+lives in `/var/lib/aorusctl/active-profile`. Until you have applied one, it
+falls back to `balanced`:
 
 ```sh
-sudo sed -i 's/apply balanced/apply cool/' /etc/systemd/system/aorusctl-profile.service
-sudo systemctl daemon-reload
 sudo systemctl enable --now aorusctl-profile.service
+sudo aorusctl profile apply cool       # this is now what the next boot uses
 ```
 
-Disabling that one runs `aorusctl reset` through `ExecStop`. `uninstall.sh`
-removes all three units for you.
+To change the first-boot fallback, edit the name after `restore` in
+`/etc/systemd/system/aorusctl-profile.service` and run
+`sudo systemctl daemon-reload`. Re-running `install.sh` keeps that name.
+
+Disabling the unit leaves current settings alone. Run `sudo aorusctl reset` to
+back them out, which also forgets the recorded profile. `uninstall.sh` removes
+all three units for you.
 
 ## Safety
 

@@ -188,5 +188,61 @@ class TestDryRun(RigTest):
         self.assertFalse(self.ac.STATE_FILE.exists())
 
 
+
+class TestEffectiveConstraints(RigTest):
+    """Both RAPL domains cap the package, so the lower limit is the real one."""
+
+    def test_the_lower_limit_wins(self):
+        eff = self.rig.cpu.effective_constraints()
+        self.assertEqual(eff["long_term"]["limit_w"], 55.0)
+        self.assertEqual(eff["long_term"]["domain"], "intel-rapl-mmio:0")
+
+    def test_the_published_maximum_is_carried_through(self):
+        eff = self.rig.cpu.effective_constraints()
+        self.assertEqual(eff["long_term"]["max_w"], 55.0)
+
+    def test_an_unpublished_maximum_stays_zero_rather_than_capping_at_zero(self):
+        eff = self.rig.cpu.effective_constraints()
+        self.assertEqual(eff["short_term"]["max_w"], 0)
+        self.assertEqual(eff["short_term"]["limit_w"], 157.0)
+
+    def test_the_slider_value_never_exceeds_its_own_maximum(self):
+        # A range input clamps silently, so a value above max renders pinned at
+        # the top and misreports the limit.
+        eff = self.rig.snapshot_effective()
+        for name, k in eff.items():
+            if k["max_w"]:
+                with self.subTest(constraint=name):
+                    self.assertLessEqual(k["limit_w"], k["max_w"])
+
+    def test_a_single_domain_machine_still_works(self):
+        from harness import Rig
+        rig = Rig(dual_rapl=False)
+        self.addCleanup(rig.close)
+        eff = rig.cpu.effective_constraints()
+        self.assertEqual(eff["long_term"]["limit_w"], 200.0)
+
+    def test_the_api_exposes_it(self):
+        s = self.ac.snapshot()
+        self.assertIn("effective", s["cpu"])
+        self.assertEqual(s["cpu"]["effective"]["long_term"]["limit_w"], 55.0)
+
+    def test_an_unreadable_limit_does_not_win_as_zero(self):
+        for d in self.rig.cpu.rapl_domains:
+            if "mmio" in d.name:
+                (d / "constraint_0_power_limit_uw").write_text("")
+        eff = self.rig.cpu.effective_constraints()
+        self.assertEqual(eff["long_term"]["limit_w"], 200.0)
+        self.assertEqual(eff["long_term"]["domain"], "intel-rapl:0")
+
+    def test_mon_uses_the_binding_limit(self):
+        # mon draws from snapshot()["cpu"]["effective"]; the raw constraint
+        # list would show the 200 W MSR value on this machine.
+        import inspect
+        src = inspect.getsource(self.ac.cmd_mon)
+        self.assertIn('c["effective"]', src)
+        self.assertNotIn('for k in c["constraints"]}', src)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -26,7 +26,7 @@ import threading
 import time
 from pathlib import Path
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 # ----------------------------------------------------------------------------
 # paths
@@ -41,6 +41,10 @@ PLATFORM_PROFILE = Path("/sys/firmware/acpi/platform_profile")
 
 STATE_DIR = Path("/var/lib/aorusctl")
 STATE_FILE = STATE_DIR / "state.json"
+# Which profile is currently meant to be in force. Kept out of state.json
+# because that file records values to roll back, and is emptied by `reset`,
+# whereas this has to survive so the next boot can put the same profile back.
+ACTIVE_PROFILE = STATE_DIR / "active-profile"
 # Written when aorusctld stands down because someone picked a fan mode. The
 # unit's ExecStopPost checks it so that handing the fans back to the firmware
 # after a kill does not also undo a mode the user just chose.
@@ -191,6 +195,28 @@ class State:
 
 
 STATE = State()
+
+
+def active_profile():
+    name = rd(ACTIVE_PROFILE)
+    return name or None
+
+
+def set_active_profile(name):
+    if DRY_RUN:
+        return
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        if name:
+            # Written to a temp file and renamed, as State.save does, so a
+            # power cut mid-write cannot leave a truncated name for the boot.
+            tmp = ACTIVE_PROFILE.with_suffix(".tmp")
+            tmp.write_text(f"{name}\n")
+            tmp.replace(ACTIVE_PROFILE)
+        else:
+            ACTIVE_PROFILE.unlink(missing_ok=True)
+    except OSError as e:
+        log(f"could not record the active profile: {e}")
 
 
 # ----------------------------------------------------------------------------
@@ -444,6 +470,28 @@ class Cpu:
                 })
         return out
 
+    def effective_constraints(self):
+        """One entry per constraint name, holding the limit that actually binds.
+
+        Both RAPL domains cap the package, so the lower limit is the real one.
+        A published maximum of zero means the firmware did not state one, and is
+        ignored rather than treated as a ceiling of zero watts. A limit of zero
+        is what an unreadable limit file comes back as, so it is skipped too:
+        otherwise one bad domain would win and the readout would say 0 W.
+        """
+        out = {}
+        for k in self.constraints():
+            if not k["limit_w"]:
+                continue
+            cur = out.get(k["name"])
+            caps = [c for c in ([cur["max_w"]] if cur else []) + [k["max_w"]] if c]
+            if cur is None or k["limit_w"] < cur["limit_w"]:
+                out[k["name"]] = {"limit_w": k["limit_w"], "max_w": k["max_w"],
+                                  "domain": k["domain"]}
+            if caps:
+                out[k["name"]]["max_w"] = min(caps)
+        return out
+
     def package_power_w(self):
         """Average package watts since the previous call."""
         if not self.energy_dom:
@@ -629,8 +677,16 @@ GPU_FIELDS = [
 
 
 class Gpu:
+    # How long the dashboard may reuse `nvidia-smi -q -d POWER`. The readout is
+    # polled every couple of seconds by the dashboard and the GNOME extension,
+    # and every nvidia-smi call can wake a runtime-suspended dGPU. Writes never
+    # use the cache: the read-back after `-pl` always asks the driver.
+    DETAIL_TTL = 10.0
+
     def __init__(self):
         self.smi = shutil.which("nvidia-smi")
+        self._detail = None
+        self._detail_at = 0.0
 
     @property
     def available(self):
@@ -677,12 +733,23 @@ class Gpu:
                 out[k] = v
         return out
 
-    def enforced_limit_w(self):
-        """Best available reading of the limit actually in force."""
-        q = self.query() or {}
+    def enforced_limit_w(self, q=None, max_age=0.0):
+        """Best available reading of the limit actually in force.
+
+        Pass `q` when a query result is already in hand, so nvidia-smi is not
+        run twice. `max_age` lets a display reuse a recent POWER detail.
+        """
+        if q is None:
+            q = self.query()
+        q = q or {}
         if q.get("power.limit") is not None:
             return q["power.limit"]
-        d = self.power_detail()
+        now = time.monotonic()
+        if max_age and self._detail is not None and now - self._detail_at < max_age:
+            d = self._detail
+        else:
+            d = self.power_detail()
+            self._detail, self._detail_at = d, now
         for k in ("Current Power Limit", "Requested Power Limit", "Power Limit"):
             v = d.get(k)
             if isinstance(v, float):
@@ -924,6 +991,10 @@ def snapshot():
             "min_perf_pct": cpu.min_perf_pct(),
             "turbo": cpu.turbo(),
             "constraints": cpu.constraints(),
+            # The MSR and MMIO domains each publish a limit and the lower one
+            # binds, so anything showing a single number has to use this rather
+            # than picking whichever domain happens to sort last.
+            "effective": cpu.effective_constraints(),
             "platform_profile": cpu.platform_profile(),
         },
         "gpu": ({
@@ -933,7 +1004,9 @@ def snapshot():
             "util_pct": g.get("utilization.gpu"),
             "mem_util_pct": g.get("utilization.memory"),
             "power_w": g.get("power.draw"),
-            "power_limit_w": g.get("power.limit") or g.get("power.default_limit"),
+            "power_limit_w": (g.get("power.limit")
+                              or gpu.enforced_limit_w(g, max_age=Gpu.DETAIL_TTL)
+                              or g.get("power.default_limit")),
             "power_limit_reported": g.get("power.limit") is not None,
             "power_default_w": g.get("power.default_limit"),
             "power_min_w": g.get("power.min_limit"),
@@ -1122,7 +1195,7 @@ def cmd_mon(args):
             stdscr.addstr(y, 58, f"gov {str(c['governor'])}"); y += 1
             stdscr.addstr(y, 2, "temp  " + spark(hist["cpu_t"], sw, 105), curses.color_pair(tcolor(c["package_c"]))); y += 1
             stdscr.addstr(y, 2, "power " + spark(hist["cpu_w"], sw)); y += 1
-            pl = {k["name"]: k for k in c["constraints"]}
+            pl = c["effective"]
             lt, st = pl.get("long_term"), pl.get("short_term")
             stdscr.addstr(y, 2, "PL1 " + (f"{lt['limit_w']:.0f} W" if lt else "--") +
                                 "   PL2 " + (f"{st['limit_w']:.0f} W" if st else "--") +
@@ -1314,6 +1387,7 @@ def apply_profile(name, cfg=None):
         attempt(f"charge limit={p['charge_limit']}%", lambda: fans.set_charge_limit(p["charge_limit"]))
 
     STATE.set_current("profile", name)
+    set_active_profile(name)
     return applied, skipped
 
 
@@ -1379,6 +1453,7 @@ def cmd_reset(args):
     if not DRY_RUN:
         STATE.data = {}
         STATE.save()
+        set_active_profile(None)
     print("Restored:")
     for m in msgs:
         print("  " + m)
@@ -1749,9 +1824,10 @@ async function tick(){
  document.getElementById('cw').textContent=f(c.power_w,1);
  document.getElementById('cf').textContent=f(c.freq_mhz_avg);
  push('cct',c.package_c); draw('cct',col(c.package_c));
- const pl={}; (c.constraints||[]).forEach(k=>pl[k.name]=k);
+ const pl=c.effective||{};
  tab('ctab',[['governor',c.governor],['epp',c.epp],
   ['PL1 / PL2',(pl.long_term?f(pl.long_term.limit_w,0,' W'):'--')+' / '+(pl.short_term?f(pl.short_term.limit_w,0,' W'):'--')],
+  ['active profile',s.active_profile],
   ['perf window',f(c.min_perf_pct)+' to '+f(c.max_perf_pct)+' %'],
   ['turbo',c.turbo==null?null:(c.turbo?'on':'off')],['platform profile',c.platform_profile],
   ['peak core',c.freq_mhz_max?f(c.freq_mhz_max,0,' MHz'):null]]);
@@ -1867,7 +1943,7 @@ def cmd_web(args):
                 s["root"] = is_root()
                 s["fan_modes"] = FAN_MODES
                 s["profiles"] = sorted(cfg.get("profiles", {}))
-                s["active_profile"] = STATE.current("profile")
+                s["active_profile"] = active_profile()
                 self._send(200, json.dumps(s, default=str), "application/json")
             elif self.path in ("/", "/index.html"):
                 self._send(200, WEB_PAGE, "text/html; charset=utf-8")
@@ -2084,12 +2160,36 @@ def cmd_gpu(args):
 
 def cmd_profile(args):
     cfg = load_config()
+    if args.profile_cmd == "restore":
+        # Put back whatever was last applied, so a reboot lands where you left
+        # off instead of on whatever name happens to be baked into the unit.
+        name = active_profile()
+        if name and name not in cfg.get("profiles", {}):
+            sys.stderr.write(f"aorusctl: last profile {name!r} is no longer in "
+                             f"{CONFIG_FILE}, ignoring it\n")
+            name = None
+            if is_root():
+                set_active_profile(None)
+        if not name:
+            name = args.name
+        if not name:
+            print("no profile recorded and no fallback given, nothing to do")
+            return 0
+        need_root()
+        applied, skipped = apply_profile(name, cfg)
+        print(f"profile {name} (restored)")
+        for a in applied:
+            print("  ok      " + a)
+        for k in skipped:
+            print("  skipped " + k)
+        return 0
+
     if args.profile_cmd == "list":
         profs = cfg.get("profiles", {})
         if not profs:
             print(f"no profiles defined in {CONFIG_FILE}")
             return 0
-        active = STATE.current("profile")
+        active = active_profile()
         for name in sorted(profs):
             print(("* " if name == active else "  ") + name)
         return 0
@@ -2178,8 +2278,10 @@ def build_parser():
     s.set_defaults(func=cmd_gpu)
 
     s = sub.add_parser("profile", help="apply a named bundle from the config file")
-    s.add_argument("profile_cmd", choices=["list", "show", "apply"])
-    s.add_argument("name", nargs="?")
+    s.add_argument("profile_cmd", choices=["list", "show", "apply", "restore"])
+    s.add_argument("name", nargs="?",
+                   help="profile name; for restore, the fallback used when "
+                        "nothing has been applied yet")
     s.set_defaults(func=cmd_profile)
 
     s = sub.add_parser("daemon", help="software fan curve with a thermal guard")
@@ -2211,7 +2313,7 @@ def main(argv=None):
         "fan": ("fan_cmd", ("mode", "speed", "curve", "charge-limit")),
         "cpu": ("cpu_cmd", ("pl1", "pl2", "maxpct", "turbo", "governor", "epp", "platform")),
         "gpu": ("gpu_cmd", ("limit", "clocks", "boost")),
-        "profile": ("profile_cmd", ("show", "apply")),
+        "profile": ("profile_cmd", ("show", "apply")),   # restore's name is optional
     }
     if args.cmd in needs_value:
         attr, requiring = needs_value[args.cmd]

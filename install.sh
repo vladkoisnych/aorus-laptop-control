@@ -266,14 +266,25 @@ fi
 do_ mkdir -p /var/lib/aorusctl
 
 step "9. systemd units (installed, not enabled)"
+# Keep a boot profile picked under 0.1.0, when the README said to edit the name
+# into the unit. The new unit only uses it until a profile is applied.
+PROFILE_UNIT=/etc/systemd/system/aorusctl-profile.service
+KEEP_PROFILE=""
+[ -f "$PROFILE_UNIT" ] && KEEP_PROFILE=$(sed -nE \
+  's#^ExecStart=.*aorusctl profile (apply|restore) ([A-Za-z0-9_.-]+).*#\2#p' \
+  "$PROFILE_UNIT" | head -n1)
 for u in aorusctld.service aorusctl-web.service aorusctl-profile.service; do
   do_ install -Dm644 "$HERE/systemd/$u" "/etc/systemd/system/$u"
 done
+if [ -n "$KEEP_PROFILE" ] && [ "$KEEP_PROFILE" != balanced ]; then
+  do_ sed -i "s/profile restore balanced/profile restore $KEEP_PROFILE/" "$PROFILE_UNIT"
+  ok "kept $KEEP_PROFILE as the boot profile from the previous install"
+fi
 do_ systemctl daemon-reload
 ok "installed. Nothing starts until you enable it:"
 echo "       sudo systemctl enable --now aorusctl-web.service   # dashboard on :8787"
 echo "       sudo systemctl enable --now aorusctld.service      # software fan curve"
-echo "       sudo systemctl enable --now aorusctl-profile.service  # apply a profile at boot"
+echo "       sudo systemctl enable --now aorusctl-profile.service  # restore the last profile at boot"
 
 step "10. Verifying"
 if [ "$CHECK" = 0 ]; then

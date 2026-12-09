@@ -185,6 +185,41 @@ extension is not enough.
 Updating means re-running the installer, not copying one file. `./install.sh`
 in `gnome-extension/` copies everything and recompiles the schema.
 
+## Settings revert on their own after a while
+
+Something else on the system is writing the same knobs. Which one depends on
+the distro:
+
+- `thermald` rewrites RAPL limits when it decides the package is too hot, so
+  `aorusctl cpu pl1` can be undone within seconds. Ubuntu enables it by
+  default. It only acts on Intel CPUs.
+- `power-profiles-daemon` owns the energy performance preference and the
+  platform profile, so `aorusctl cpu epp` will not hold while it runs. Ubuntu
+  and most GNOME and KDE desktops enable it by default.
+- `tuned` with `tuned-ppd` takes that role on Fedora 41 and later and the
+  distros built on it. Its profiles also set the governor and EPP.
+- `tlp` does the same on systems where someone installed it.
+- `fancontrol` and `nbfc_service` drive fans directly and will fight
+  `aorusctld`. Neither is installed by default.
+
+The probe report lists which of these are installed and which are running. To
+hand a knob to `aorusctl`, stop the daemon that owns it:
+
+```sh
+systemctl is-active thermald power-profiles-daemon tuned tuned-ppd tlp fancontrol nbfc_service
+sudo systemctl disable --now thermald                 # frees RAPL limits
+sudo systemctl disable --now power-profiles-daemon    # frees EPP and platform profile
+sudo systemctl disable --now tuned tuned-ppd          # the same, on Fedora
+sudo systemctl disable --now fancontrol nbfc_service  # frees the fans
+```
+
+Disabling `power-profiles-daemon` or `tuned-ppd` also removes the power mode
+switch from the desktop's battery menu.
+
+Think before disabling `thermald`. It exists to keep the package inside its
+thermal envelope, and hardware throttling is a cruder backstop. If you only want
+a fan curve and not power limits, leave it running.
+
 ## Reverting everything
 
 ```sh

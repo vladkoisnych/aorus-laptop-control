@@ -179,6 +179,25 @@ class TestSystemdUnits(unittest.TestCase):
         self.assertIn("--bind 127.0.0.1", web.read_text(),
                       "the dashboard must not be exposed to the network by default")
 
+    def test_the_profile_unit_restores_rather_than_applying_a_fixed_name(self):
+        text = (REPO / "systemd" / "aorusctl-profile.service").read_text()
+        execs = [l for l in text.splitlines() if l.startswith("ExecStart=")]
+        self.assertEqual(len(execs), 1)
+        self.assertIn(" profile restore ", execs[0])
+
+    def test_the_profile_unit_does_not_reset_on_stop(self):
+        # A reset at shutdown would erase the record the next boot restores.
+        text = (REPO / "systemd" / "aorusctl-profile.service").read_text()
+        self.assertFalse(any(l.startswith("ExecStop") for l in text.splitlines()))
+
+    def test_install_keeps_the_fallback_name_it_rewrites(self):
+        # install.sh carries a 0.1.0 boot profile over by replacing this exact
+        # text, so the unit and the installer have to agree on it.
+        unit = (REPO / "systemd" / "aorusctl-profile.service").read_text()
+        install = (REPO / "install.sh").read_text()
+        self.assertIn("profile restore balanced", unit)
+        self.assertIn("s/profile restore balanced/", install)
+
 
 if __name__ == "__main__":
     unittest.main()
