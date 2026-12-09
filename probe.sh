@@ -40,10 +40,33 @@ for d in /sys/bus/wmi/devices/*; do
   printf '%s  guid=%s  obj=%s  inst=%s\n' "$(basename "$d")" \
     "$(cat "$d/modalias" 2>/dev/null)" "$(cat "$d/object_id" 2>/dev/null)" "$(cat "$d/instance_count" 2>/dev/null)"
 done
+# The kernel names a WMI device after its GUID and adds -<instance> when the
+# GUID appears more than once. Some kernels add the suffix to every device, so
+# the bare name cannot be relied on. Case varies by firmware.
+# Prints the names of every device for the given GUID, space separated.
+wmi_names() {
+  local want d n out=""
+  want=$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')
+  for d in /sys/bus/wmi/devices/*; do
+    [ -e "$d" ] || continue
+    n=$(basename "$d")
+    case "$(printf '%s' "$n" | tr '[:lower:]' '[:upper:]')" in
+      "$want"|"$want"-*) out="$out $n" ;;
+    esac
+  done
+  printf '%s' "${out# }"
+}
 printf '\n--- looking for Gigabyte WMBC/WMBD/event GUIDs\n'
-for g in ABBC0F6F-8EA1-11D1-00A0-C90629100000 ABBC0F75-8EA1-11D1-00A0-C90629100000 ABBC0F72-8EA1-11D1-00A0-C90629100000; do
-  low=$(echo "$g" | tr 'A-Z' 'a-z')
-  if [ -e "/sys/bus/wmi/devices/$g" ] || [ -e "/sys/bus/wmi/devices/$low" ]; then echo "$g : PRESENT"; else echo "$g : absent"; fi
+printf '    the driver needs WMBC and WMBD; the event GUID only carries hotkeys\n'
+for g in WMBC:ABBC0F6F-8EA1-11D1-00A0-C90629100000 \
+         WMBD:ABBC0F75-8EA1-11D1-00A0-C90629100000 \
+         event:ABBC0F72-8EA1-11D1-00A0-C90629100000; do
+  found=$(wmi_names "${g#*:}")
+  if [ -n "$found" ]; then
+    echo "${g%%:*} ${g#*:} : PRESENT as $found"
+  else
+    echo "${g%%:*} ${g#*:} : absent"
+  fi
 done
 
 sec "AORUS-LAPTOP DRIVER"

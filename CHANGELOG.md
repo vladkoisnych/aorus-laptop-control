@@ -26,6 +26,12 @@ change between minor releases.
   (`kernel-devel-uname-r == $(uname -r)` on dnf, the kernel's own `-headers`
   package on Arch). When none exist for that kernel, the installer says so and
   lists the kernels that do have headers.
+- `install.sh` and the probe report looked for the WMI GUIDs under their bare
+  names, but some kernels name every WMI device `<GUID>-<instance>`, so the
+  GUIDs were reported missing on machines that had them. Both now match
+  either form in any case, and say which GUIDs are present. They also check
+  for WMBD, which the driver needs alongside WMBC, as does `aorusctl` when
+  explaining why fan control is unavailable.
 
 ### Changed
 
