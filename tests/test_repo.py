@@ -258,5 +258,161 @@ class TestInstallerPackages(unittest.TestCase):
                     self.assertIn("apt-get) do_ apt-get install", code)
 
 
+
+# A dkms stand-in that keeps its tree in $FAKE_DKMS. `status` prints in the
+# format chosen by $FAKE_DKMS_STYLE, `build` fails when $FAKE_DKMS_FAIL names it.
+FAKE_DKMS = r"""#!/bin/bash
+tree="$FAKE_DKMS/tree"; touch "$tree"
+echo "$*" >> "$FAKE_DKMS/calls"
+case "$1" in
+  --version) echo "dkms-3.0.11" ;;
+  status)
+    while read -r v st; do
+      [ -n "$v" ] || continue
+      if [ "$FAKE_DKMS_STYLE" = 2 ]; then
+        [ "$st" = added ] && echo "aorus-laptop, $v: added" ||
+          echo "aorus-laptop, $v, 6.8.0-49-generic, x86_64: installed"
+      else
+        [ "$st" = added ] && echo "aorus-laptop/$v: added" ||
+          echo "aorus-laptop/$v, 6.8.0-49-generic, x86_64: installed"
+      fi
+    done < "$tree" ;;
+  remove)
+    v="${2#aorus-laptop/}"; grep -v "^$v " "$tree" > "$tree.new"; mv "$tree.new" "$tree" ;;
+  add)
+    v="$5"
+    if grep -q "^$v " "$tree"; then echo "Error! DKMS tree already contains: aorus-laptop-$v"; exit 3; fi
+    echo "$v added" >> "$tree" ;;
+  build|install)
+    if [ "$FAKE_DKMS_FAIL" = "$1" ]; then
+      echo "Error! Bad return status for module build on kernel: 7.3.7"; exit 10; fi
+    [ "$1" = install ] && sed -i "s/^$5 added/$5 installed/" "$tree" ;;
+esac
+exit 0
+"""
+
+
+class TestInstallerDkms(unittest.TestCase):
+    """Step 6 of install.sh, run against the fake dkms above."""
+
+    def setUp(self):
+        import tempfile
+        self.d = Path(tempfile.mkdtemp(prefix="aorus-dkms-test-"))
+        self.addCleanup(__import__("shutil").rmtree, self.d, True)
+        (self.d / "bin").mkdir()
+        dk = self.d / "bin" / "dkms"
+        dk.write_text(FAKE_DKMS)
+        dk.chmod(0o755)
+        src = self.d / "src"
+        src.mkdir()
+        for f in ("aorus-laptop.c", "Makefile"):
+            (src / f).write_text("")
+        (src / "dkms.conf").write_text('PACKAGE_VERSION="@PKGVER@"\n')
+        self.src = src
+
+    def tree(self, *lines):
+        (self.d / "tree").write_text("".join(f"{l}\n" for l in lines))
+
+    def calls(self):
+        p = self.d / "calls"
+        return p.read_text().splitlines() if p.exists() else []
+
+    def step6(self, style="3", fail="", check="0"):
+        text = (REPO / "install.sh").read_text()
+        block = text[text.index('step "6.'):text.index('step "7.')]
+        for real, fake in (("/tmp/aorus-dkms-build.log", self.d / "build.log"),
+                           ("/usr/src/", f"{self.d}/usr-src/"),
+                           ("/var/lib/dkms/", f"{self.d}/var-lib-dkms/")):
+            block = block.replace(real, str(fake))
+        script = ("set -uo pipefail\n"
+                  f'CHECK={check}; SRC="{self.src}"; DRV_VER=0.2.0\n'
+                  'ok(){ echo "ok $*"; }; warn(){ echo "warn $*"; }; step(){ :; }\n'
+                  'do_(){ if [ "$CHECK" = 1 ]; then echo "  would run: $*"; else "$@"; fi; }\n'
+                  + block + '\necho "DRIVER_OK=$DRIVER_OK"\n')
+        env = dict(os.environ, PATH=f"{self.d}/bin:{os.environ['PATH']}",
+                   FAKE_DKMS=str(self.d), FAKE_DKMS_STYLE=style, FAKE_DKMS_FAIL=fail)
+        r = subprocess.run(["bash", "-c", script], capture_output=True, text=True,
+                           env=env, timeout=20)
+        return r.stdout + r.stderr
+
+    def test_a_module_left_in_the_added_state_is_removed_first(self):
+        # Issue #9: "aorus-laptop/0.2.0: added" was parsed as "0.2.0: added",
+        # so nothing was removed and the next `dkms add` failed silently.
+        self.tree("0.2.0 added")
+        out = self.step6()
+        self.assertIn("remove aorus-laptop/0.2.0 --all", self.calls())
+        self.assertIn("ok module built and installed", out)
+        self.assertIn("DRIVER_OK=1", out)
+
+    def test_both_status_formats_are_parsed(self):
+        for style in ("2", "3"):
+            for state in ("added", "installed"):
+                with self.subTest(style=style, state=state):
+                    (self.d / "calls").unlink(missing_ok=True)
+                    self.tree(f"0.1.0 {state}")
+                    self.step6(style=style)
+                    self.assertIn("remove aorus-laptop/0.1.0 --all", self.calls())
+
+    def test_every_old_version_is_removed(self):
+        self.tree("0.1.0 installed", "0.2.0 added")
+        self.step6()
+        removed = [c for c in self.calls() if c.startswith("remove")]
+        self.assertEqual(removed, ["remove aorus-laptop/0.1.0 --all",
+                                   "remove aorus-laptop/0.2.0 --all"])
+
+    def test_a_failed_build_leaves_a_log_that_names_the_step(self):
+        out = self.step6(fail="build")
+        log = (self.d / "build.log").read_text()
+        self.assertIn("$ dkms add -m aorus-laptop -v 0.2.0", log)
+        self.assertIn("$ dkms build -m aorus-laptop -v 0.2.0", log)
+        self.assertIn("Bad return status", log)
+        self.assertIn("warn dkms build failed", out)
+        self.assertNotIn("cannot open", out)
+        self.assertIn("DRIVER_OK=0", out)
+
+    def test_a_failed_add_is_reported_as_add_not_build(self):
+        # Simulate a tree the parser cannot clean up: add then fails, and the
+        # message has to say so instead of blaming the build.
+        self.tree("0.2.0 added")
+        (self.d / "bin" / "dkms").write_text(
+            FAKE_DKMS.replace('remove)\n', 'remove)\n    exit 1 ;;\n  noop)\n'))
+        out = self.step6()
+        self.assertIn("warn dkms add failed", out)
+        self.assertIn("already contains", (self.d / "build.log").read_text())
+
+    def test_the_make_log_is_pointed_to_when_dkms_wrote_one(self):
+        mk = self.d / "var-lib-dkms/aorus-laptop/0.2.0/build/make.log"
+        mk.parent.mkdir(parents=True)
+        mk.write_text("error: implicit declaration\n")
+        out = self.step6(fail="build")
+        self.assertIn(f"compiler output: {mk}", out)
+
+    def test_check_mode_changes_nothing(self):
+        self.tree("0.2.0 added")
+        out = self.step6(check="1")
+        self.assertIn("would run: dkms remove aorus-laptop/0.2.0 --all", out)
+        self.assertEqual([c for c in self.calls() if not c.startswith("status")], [])
+        self.assertFalse((self.d / "build.log").exists())
+
+
+class TestUninstallerDkms(unittest.TestCase):
+
+    def test_versions_in_both_status_formats(self):
+        text = (REPO / "uninstall.sh").read_text()
+        line = next(l for l in text.splitlines() if "sed -nE" in l)
+        expr = line.split("sed -nE ", 1)[1].split(" | sort", 1)[0].strip().strip("'")
+        samples = {
+            "aorus-laptop/0.2.0: added": "0.2.0",
+            "aorus-laptop/0.2.0, 6.8.0-49-generic, x86_64: installed": "0.2.0",
+            "aorus-laptop, 0.1.0, 5.15.0-91-generic, x86_64: installed": "0.1.0",
+            "aorus-laptop, 0.1.0: added": "0.1.0",
+        }
+        for status, want in samples.items():
+            with self.subTest(status=status):
+                r = subprocess.run(["sed", "-nE", expr], input=status + "\n",
+                                   capture_output=True, text=True)
+                self.assertEqual(r.stdout.strip(), want)
+
+
 if __name__ == "__main__":
     unittest.main()

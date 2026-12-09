@@ -8,6 +8,15 @@ change between minor releases.
 
 ### Fixed
 
+- A module left in DKMS in the `added` state by an earlier failed install
+  broke every later one. `install.sh` read its version out of `dkms status` as
+  `0.2.0: added`, so it removed nothing, the next `dkms add` failed with its
+  output thrown away, and the build never ran. The warning still said "build
+  failed" and pointed at a log that did not exist. Both `dkms status` formats
+  now parse, and every DKMS step writes to `/tmp/aorus-dkms-build.log` with the
+  command that ran it. A failure names the step that failed and, when DKMS got
+  as far as compiling, points to its `make.log`. `uninstall.sh` had the same
+  parsing bug and now uses the same pattern.
 - The dashboard read CPU power limits from whichever RAPL domain happened to
   sort last rather than the one that binds. On a machine where the MSR domain
   reports 200 W and the MMIO domain caps at 55 W, the slider was handed 200 and

@@ -18,7 +18,10 @@ systemctl daemon-reload
 echo "Removing kernel module"
 rmmod aorus_laptop 2>/dev/null && say "unloaded aorus_laptop"
 rm -f /etc/modules-load.d/aorus-laptop.conf
-for v in $(dkms status 2>/dev/null | grep '^aorus-laptop' | sed 's|^aorus-laptop[/,] *\([^,]*\).*|\1|' | sort -u); do
+# dkms 3 prints "aorus-laptop/0.2.0: added" before a build and
+# "aorus-laptop/0.2.0, <kernel>, <arch>: installed" after; dkms 2 uses commas.
+for v in $(dkms status -m aorus-laptop 2>/dev/null |
+           sed -nE 's#^aorus-laptop[/,] *([^,: ]+).*#\1#p' | sort -u); do
   dkms remove "aorus-laptop/$v" --all >/dev/null 2>&1 && say "removed aorus-laptop/$v from DKMS"
   rm -rf "/usr/src/aorus-laptop-$v"
 done
