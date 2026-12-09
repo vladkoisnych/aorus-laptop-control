@@ -49,6 +49,25 @@ change between minor releases.
   the Secure Boot key for enrollment, and the reboot that needs, when there is
   no module to sign. TROUBLESHOOTING covers distros other than Ubuntu and
   kernels without headers.
+- With Secure Boot on, `install.sh` reported "signing key already enrolled"
+  when any of two fixed key files was enrolled, without checking that the
+  module was signed with that key. On a machine with several machine owner
+  keys the module could be signed with an unenrolled one and rejected. The
+  installer now checks whether the module loaded, and when it did not, compares
+  the module's signer with the enrolled keys by certificate serial and says
+  which case it is: not signed, signed with an unenrolled key, signed with an
+  enrolled key the kernel did not load, or rejected despite a trusted key. When
+  another key is enrolled it offers both ways out instead of enrolling one.
+- `secureboot.sh` signed with the first key pair it found on disk and pointed
+  DKMS at it, which on Fedora and Nobara could be a different key from the one
+  DKMS was using. It now reads the key DKMS signs with from DKMS's own config,
+  creates it there if missing, and only changes DKMS's key when asked with the
+  new `use-key` command. `status` reports every enrolled key, every key pair
+  it finds, and the signers of other loaded modules; `diagnose` gives the
+  verdict for this module. It also finds modules installed under
+  `/lib/modules/<kernel>/extra`, where Fedora's DKMS puts them, finds
+  `sign-file` in Fedora's kernel-devel location, and names the right headers
+  package for the distro.
 
 ### Changed
 

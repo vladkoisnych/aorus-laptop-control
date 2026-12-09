@@ -95,9 +95,10 @@ To remove everything and put the hardware back to firmware defaults:
 sudo ./uninstall.sh
 ```
 
-With Secure Boot on, the installer generates a machine owner key, signs the
-module, and runs `mokutil --import`. You then reboot once and approve the key on
-the blue MOK management screen. See
+With Secure Boot on, the installer makes sure the key DKMS signs with exists,
+signs the module with it, and checks whether the kernel will accept the result.
+If that key is not enrolled yet it runs `mokutil --import`, and you reboot once
+and approve the key on the blue MOK management screen. See
 [TROUBLESHOOTING.md](TROUBLESHOOTING.md#secure-boot) for the details and for what
 to do when it goes wrong.
 

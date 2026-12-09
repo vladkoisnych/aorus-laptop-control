@@ -281,13 +281,12 @@ step "4. Secure Boot signing key"
     echo "  is worth avoiding on a dual-boot machine because BitLocker treats it as"
     echo "  tampering and asks for your recovery key."
     if [ "$CHECK" = 1 ]; then
-      echo "  would run: ./secureboot.sh key   (generate or reuse a machine owner key)"
+      echo "  would run: ./secureboot.sh key   (create the key DKMS signs with, if it does not exist)"
     else
-      if bash "$HERE/secureboot.sh" key; then
-        bash "$HERE/secureboot.sh" framework
-      else
+      # DKMS signs with whichever key its own config names. The installer
+      # makes sure that key exists and leaves the config alone.
+      bash "$HERE/secureboot.sh" key ||
         warn "could not prepare a signing key; the module will build but not load"
-      fi
     fi
   else
     ok "Secure Boot off, no signing needed"
@@ -416,9 +415,17 @@ step "7. Loading the module"
           dmesg | tail -20 | grep -i 'aorus\|wmi' | sed 's/^/       /' || true
         fi
       elif grep -i 'key was rejected\|required key not available' /tmp/aorus-modprobe.err >/dev/null 2>&1; then
-        warn "the kernel rejected the module's signature."
-        warn "The key is signed but not yet enrolled in your firmware."
-        warn "The last step of this installer will queue it; then reboot and approve it."
+        warn "the kernel rejected the module's signature. Checking why:"
+        SB_SELF=/usr/local/share/aorusctl/secureboot.sh \
+          bash "$HERE/secureboot.sh" diagnose --rejected 2>&1 | sed 's/^/     /'
+        SB_VERDICT=${PIPESTATUS[0]}
+        if [ "$SB_VERDICT" = 10 ]; then
+          warn "enrolling that key fixes it; the end of this installer queues it."
+        else
+          module_failed "Secure Boot rejected the module's signature" \
+            "the reasons and options are printed under step 7" \
+            "sudo /usr/local/share/aorusctl/secureboot.sh diagnose --rejected   # shows them again"
+        fi
       else
         warn "modprobe failed: $(cat /tmp/aorus-modprobe.err 2>/dev/null)"
         dmesg | tail -20 | grep -i 'aorus\|wmi' | sed 's/^/       /' || true
@@ -483,21 +490,37 @@ if [ "$CHECK" = 0 ] && [ "$NO_DRIVER" = 0 ] && [ "$SB_ON" = 1 ] && [ "${DRIVER_O
   echo "  is not being queued for enrollment. Re-running the installer once the"
   echo "  module builds will do it, with the one reboot that needs."
 elif [ "$CHECK" = 0 ] && [ "$NO_DRIVER" = 0 ] && [ "$SB_ON" = 1 ]; then
-  ENROLLED=0
-  for c in /var/lib/shim-signed/mok.der /var/lib/dkms/mok.pub; do
-    [ -f "$c" ] || continue
-    TK=$(mokutil --test-key "$c" 2>/dev/null)
-    contains "already enrolled" "$TK" && ENROLLED=1
-  done
-  if [ "$ENROLLED" = 1 ]; then
-    ok "signing key already enrolled, no reboot needed"
+  # Whether some key is enrolled says nothing about this module. What counts is
+  # whether it loaded, and if not, whose key signed it.
+  LOADED=$(lsmod)
+  if contains "aorus_laptop" "$LOADED"; then
+    ok "aorus_laptop is loaded, so Secure Boot accepted its signature"
   else
-    step "11. Enrolling the signing key (one time, needs a reboot)"
-    bash "$HERE/secureboot.sh" enroll
-    echo
-    echo "${B}Reboot, approve the key on the blue screen, then run:${N}"
-    echo "  aorusctl status"
-    echo "  sudo /usr/local/share/aorusctl/secureboot.sh status   # if anything looks wrong"
+    if [ -z "${SB_VERDICT:-}" ]; then
+      echo
+      SB_SELF=/usr/local/share/aorusctl/secureboot.sh \
+        bash "$HERE/secureboot.sh" diagnose 2>&1 | sed 's/^/  /'
+      SB_VERDICT=${PIPESTATUS[0]}
+    fi
+    case "$SB_VERDICT" in
+      0) ;;
+      10)
+        step "11. Enrolling the signing key (one time, needs a reboot)"
+        bash "$HERE/secureboot.sh" enroll
+        echo
+        echo "${B}Reboot, approve the key on the blue screen, then run:${N}"
+        echo "  aorusctl status"
+        echo "  sudo /usr/local/share/aorusctl/secureboot.sh status   # if anything looks wrong"
+        ;;
+      *)
+        echo
+        echo "  Not queuing a key for enrollment: the module's signature needs one of"
+        echo "  the fixes above first, and only you can pick between them."
+        [ -n "$MOD_FAIL" ] || module_failed "Secure Boot will reject the module's signature" \
+          "the reasons and options are printed above" \
+          "sudo /usr/local/share/aorusctl/secureboot.sh diagnose   # shows them again"
+        ;;
+    esac
   fi
 fi
 

@@ -87,22 +87,27 @@ amount of installing will change that. The CPU and GPU halves still work.
 ## Secure Boot
 
 With Secure Boot on, the kernel refuses any module it cannot verify. The
-installer generates a machine owner key, points DKMS at it so future kernel
-rebuilds get signed too, signs the module, and runs `mokutil --import`.
+installer signs the module with the key DKMS signs with, creating that key if
+it does not exist yet, then checks whether the kernel will accept it. If the
+key is not enrolled, it runs `mokutil --import` for it. It never changes which
+key DKMS uses on its own.
 
-That needs one reboot. Before the OS starts you get a blue MOK management
+Enrolling needs one reboot. Before the OS starts you get a blue MOK management
 screen: Enroll MOK, Continue, Yes, type the one-time password the installer
 asked you to choose, Reboot. If you miss the prompt it times out and boots
-normally; run `sudo mokutil --import /var/lib/shim-signed/mok.der` and reboot
+normally; run `sudo /usr/local/share/aorusctl/secureboot.sh enroll` and reboot
 again.
 
 ```sh
 sudo /usr/local/share/aorusctl/secureboot.sh status
 ```
 
-reports the Secure Boot state, whether the key exists and is enrolled, whether
-the module is signed and by whom, and what `modprobe` actually says. `sign`,
-`enroll`, `key` and `setup` are the other subcommands. All are safe to re-run.
+prints everything below in one report, which is the thing to paste into an
+issue: the Secure Boot and lockdown state, which key DKMS signs with and where
+that was set, every enrolled key, every key pair it can find on the machine,
+other signed modules that are loaded, who signed `aorus-laptop`, and what
+`modprobe` says. `diagnose` prints just the verdict for this module. `sign`,
+`enroll`, `key`, `setup` and `use-key` are the other subcommands.
 
 Turning Secure Boot off in the BIOS also works, but avoid it on a dual-boot
 machine: Windows treats the change as tampering and BitLocker will ask for your
@@ -111,6 +116,65 @@ recovery key at the next boot.
 Signing does not weaken Secure Boot. The key is generated on your machine, never
 leaves it, is readable only by root, and you approve it by hand at the firmware
 prompt. It signs modules built on this machine and nothing else.
+
+### "Key was rejected by service" with keys enrolled
+
+Having some key enrolled is not enough. The module has to be signed with an
+enrolled key, and the running kernel has to have loaded that key. Each module
+is signed with whatever key DKMS was configured with when it was built, so one
+module can load while another is rejected. `secureboot.sh diagnose` names the
+case and what to run:
+
+- **Signed with a key that is not enrolled.** Either enroll that key, or point
+  DKMS at a key that is enrolled and rebuild:
+
+  ```sh
+  sudo /usr/local/share/aorusctl/secureboot.sh use-key <private key> <certificate>
+  sudo dkms install aorus-laptop/<version> -k $(uname -r) --force
+  ```
+
+  `use-key` writes `/etc/dkms/framework.conf.d/zz-aorusctl-signing.conf`, so it
+  changes the key for every module DKMS builds afterwards. Delete that file to
+  undo it.
+- **Not signed at all.** DKMS had no key or no `sign-file` when it built the
+  module. `secureboot.sh sign` signs it with the DKMS key.
+- **Signed with an enrolled key the kernel did not load.** Enrolled keys reach
+  the kernel at boot. Distro kernels let them verify modules; upstream kernels
+  put them on a keyring that is not used for that, so a kernel built outside
+  your distro may reject every module signed with a machine owner key. Boot the
+  distro's own kernel to confirm.
+- **Signed with a key the kernel has, and rejected anyway.** The file changed
+  after it was signed. Rebuild with `--force` and run `secureboot.sh sign`.
+
+### Several machine owner keys
+
+`mokutil --list-enrolled` can list more than one key, and every key DKMS
+generates is called "DKMS module signing key", so two different keys can have
+the same name. The scripts tell keys apart by certificate serial number, which
+is what `modinfo -F sig_key` shows for a module.
+
+### Where the keys are
+
+DKMS reads `mok_signing_key` and `mok_certificate` from
+`/etc/dkms/framework.conf`, then from `/etc/dkms/framework.conf.d/*.conf`, the
+last one winning. Without either, it uses its built-in default, which is
+`/var/lib/dkms/mok.key` and `mok.pub` upstream. If the configured files do not
+exist, DKMS creates a new key there on its next build, and that new key is not
+enrolled.
+
+| Where | What puts it there |
+|---|---|
+| `/var/lib/dkms/mok.key`, `mok.pub` | DKMS itself (Fedora, Nobara, Arch, Debian) |
+| `/var/lib/shim-signed/mok/MOK.priv`, `MOK.der` | Ubuntu's `update-secureboot-policy` |
+| `/var/lib/shim-signed/mok.priv`, `mok.der` | `secureboot.sh` from aorusctl 0.1.0 |
+| `/etc/pki/akmods/private/private_key.priv`, `certs/public_key.der` | akmods on Fedora, which signs RPM Fusion's NVIDIA module |
+| whatever `/etc/dkms/<module>.conf` names | a guide that set a key for one module only, often `nvidia.conf` |
+
+### Building by hand with dkms
+
+`dkms install` signs with the configured key and nothing checks the result.
+After a manual build, run `secureboot.sh diagnose` before `modprobe`, or read
+it afterwards if `modprobe` says the key was rejected.
 
 ## The fans stop instead of speeding up at high duty
 

@@ -28,6 +28,7 @@ Coverage so far:
 | `test_repo.py` | file modes, shebangs, line endings, and the systemd units |
 | `test_extension.py` | extension metadata, settings schema, and stylesheet consistency |
 | `test_wmi.py` | finding the Gigabyte WMI GUIDs under bare and suffixed device names |
+| `test_secureboot.py` | which key DKMS signs with, enrolled keys, module signers, and the Secure Boot verdict |
 
 `test_repo.py` also keeps `VERSION` in step with `CHANGELOG.md`, so a release
 cannot be tagged against the wrong notes. CI adds a `release` job on `v*` tags
