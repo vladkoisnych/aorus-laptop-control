@@ -214,9 +214,6 @@ class TestProfileErrors(RigTest):
         self.assertEqual(code, 0, "sensors should still be readable")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class TestProfilePersistence(RigTest):
     """The profile you last chose has to decide what the next boot applies."""
@@ -274,10 +271,75 @@ class TestProfilePersistence(RigTest):
         self.rig.cli("profile", "apply", "cool")
         after = self.rig.reboot()
         self.addCleanup(after.close)
-        self.assertEqual(after.ac.active_profile(), "cool")
+        status = fetch_status(self, after)
+        self.assertEqual(status["active_profile"], "cool")
 
     def test_list_marks_the_active_one(self):
         self.rig.cli("profile", "apply", "silent")
         _, out = self.rig.cli("profile", "list")
         marked = [l for l in out.splitlines() if l.startswith("*")]
         self.assertEqual(marked, ["* silent"])
+
+    def test_restore_fails_loudly_when_the_fallback_is_not_defined(self):
+        write_config(self.rig, '[profiles.only]\ncpu_pl1 = 30\n')
+        code, out = self.rig.cli("profile", "restore", "balanced")
+        self.assertNotEqual(code, 0)
+        self.assertIn("no profile 'balanced'", out)
+
+    def test_a_stale_record_is_cleared(self):
+        write_config(self.rig, '[profiles.gone]\ncpu_pl1 = 30\n')
+        self.rig.cli("profile", "apply", "gone")
+        write_config(self.rig, '[profiles.kept]\ncpu_pl1 = 40\n')
+        self.rig.cli("profile", "restore")
+        self.assertIsNone(self.ac.active_profile())
+
+    def test_restore_needs_root_when_there_is_something_to_apply(self):
+        from harness import Rig
+        rig = Rig(root=False)
+        self.addCleanup(rig.close)
+        code, out = rig.cli("profile", "restore", "balanced")
+        self.assertNotEqual(code, 0)
+        self.assertIn("needs root", out)
+        self.assertEqual(rig.writes, [])
+
+    def test_no_temp_file_is_left_behind(self):
+        self.rig.cli("profile", "apply", "battery")
+        left = sorted(x.name for x in self.ac.STATE_DIR.iterdir())
+        self.assertNotIn("active-profile.tmp", left)
+
+
+def fetch_status(testcase, rig):
+    """Start the dashboard on a free port, GET /api/status, stop it."""
+    import argparse, contextlib, http.server, io, json, threading, urllib.request
+    from unittest import mock
+
+    real = http.server.ThreadingHTTPServer
+    ready, box = threading.Event(), {}
+
+    class OnFreePort(real):
+        def __init__(self, addr, handler):
+            super().__init__(("127.0.0.1", 0), handler)
+            box["srv"] = self
+            ready.set()
+
+    def serve():
+        with contextlib.redirect_stdout(io.StringIO()):
+            rig.ac.cmd_web(argparse.Namespace(bind="127.0.0.1", port=0))
+
+    with mock.patch.object(http.server, "ThreadingHTTPServer", OnFreePort):
+        t = threading.Thread(target=serve, daemon=True)
+        t.start()
+        testcase.assertTrue(ready.wait(5), "dashboard did not start")
+    srv = box["srv"]
+    try:
+        port = srv.server_address[1]
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(f"http://127.0.0.1:{port}/api/status", timeout=5) as r:
+            return json.loads(r.read())
+    finally:
+        srv.shutdown()
+        t.join(5)
+
+
+if __name__ == "__main__":
+    unittest.main()

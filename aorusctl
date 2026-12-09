@@ -208,7 +208,11 @@ def set_active_profile(name):
     try:
         STATE_DIR.mkdir(parents=True, exist_ok=True)
         if name:
-            ACTIVE_PROFILE.write_text(f"{name}\n")
+            # Written to a temp file and renamed, as State.save does, so a
+            # power cut mid-write cannot leave a truncated name for the boot.
+            tmp = ACTIVE_PROFILE.with_suffix(".tmp")
+            tmp.write_text(f"{name}\n")
+            tmp.replace(ACTIVE_PROFILE)
         else:
             ACTIVE_PROFILE.unlink(missing_ok=True)
     except OSError as e:
@@ -471,10 +475,14 @@ class Cpu:
 
         Both RAPL domains cap the package, so the lower limit is the real one.
         A published maximum of zero means the firmware did not state one, and is
-        ignored rather than treated as a ceiling of zero watts.
+        ignored rather than treated as a ceiling of zero watts. A limit of zero
+        is what an unreadable limit file comes back as, so it is skipped too:
+        otherwise one bad domain would win and the readout would say 0 W.
         """
         out = {}
         for k in self.constraints():
+            if not k["limit_w"]:
+                continue
             cur = out.get(k["name"])
             caps = [c for c in ([cur["max_w"]] if cur else []) + [k["max_w"]] if c]
             if cur is None or k["limit_w"] < cur["limit_w"]:
@@ -669,8 +677,16 @@ GPU_FIELDS = [
 
 
 class Gpu:
+    # How long the dashboard may reuse `nvidia-smi -q -d POWER`. The readout is
+    # polled every couple of seconds by the dashboard and the GNOME extension,
+    # and every nvidia-smi call can wake a runtime-suspended dGPU. Writes never
+    # use the cache: the read-back after `-pl` always asks the driver.
+    DETAIL_TTL = 10.0
+
     def __init__(self):
         self.smi = shutil.which("nvidia-smi")
+        self._detail = None
+        self._detail_at = 0.0
 
     @property
     def available(self):
@@ -717,12 +733,23 @@ class Gpu:
                 out[k] = v
         return out
 
-    def enforced_limit_w(self):
-        """Best available reading of the limit actually in force."""
-        q = self.query() or {}
+    def enforced_limit_w(self, q=None, max_age=0.0):
+        """Best available reading of the limit actually in force.
+
+        Pass `q` when a query result is already in hand, so nvidia-smi is not
+        run twice. `max_age` lets a display reuse a recent POWER detail.
+        """
+        if q is None:
+            q = self.query()
+        q = q or {}
         if q.get("power.limit") is not None:
             return q["power.limit"]
-        d = self.power_detail()
+        now = time.monotonic()
+        if max_age and self._detail is not None and now - self._detail_at < max_age:
+            d = self._detail
+        else:
+            d = self.power_detail()
+            self._detail, self._detail_at = d, now
         for k in ("Current Power Limit", "Requested Power Limit", "Power Limit"):
             v = d.get(k)
             if isinstance(v, float):
@@ -977,7 +1004,8 @@ def snapshot():
             "util_pct": g.get("utilization.gpu"),
             "mem_util_pct": g.get("utilization.memory"),
             "power_w": g.get("power.draw"),
-            "power_limit_w": (g.get("power.limit") or gpu.enforced_limit_w()
+            "power_limit_w": (g.get("power.limit")
+                              or gpu.enforced_limit_w(g, max_age=Gpu.DETAIL_TTL)
                               or g.get("power.default_limit")),
             "power_limit_reported": g.get("power.limit") is not None,
             "power_default_w": g.get("power.default_limit"),
@@ -1167,7 +1195,7 @@ def cmd_mon(args):
             stdscr.addstr(y, 58, f"gov {str(c['governor'])}"); y += 1
             stdscr.addstr(y, 2, "temp  " + spark(hist["cpu_t"], sw, 105), curses.color_pair(tcolor(c["package_c"]))); y += 1
             stdscr.addstr(y, 2, "power " + spark(hist["cpu_w"], sw)); y += 1
-            pl = {k["name"]: k for k in c["constraints"]}
+            pl = c["effective"]
             lt, st = pl.get("long_term"), pl.get("short_term")
             stdscr.addstr(y, 2, "PL1 " + (f"{lt['limit_w']:.0f} W" if lt else "--") +
                                 "   PL2 " + (f"{st['limit_w']:.0f} W" if st else "--") +
@@ -2140,6 +2168,8 @@ def cmd_profile(args):
             sys.stderr.write(f"aorusctl: last profile {name!r} is no longer in "
                              f"{CONFIG_FILE}, ignoring it\n")
             name = None
+            if is_root():
+                set_active_profile(None)
         if not name:
             name = args.name
         if not name:

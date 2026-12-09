@@ -188,9 +188,6 @@ class TestDryRun(RigTest):
         self.assertFalse(self.ac.STATE_FILE.exists())
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class TestEffectiveConstraints(RigTest):
     """Both RAPL domains cap the package, so the lower limit is the real one."""
@@ -229,3 +226,23 @@ class TestEffectiveConstraints(RigTest):
         s = self.ac.snapshot()
         self.assertIn("effective", s["cpu"])
         self.assertEqual(s["cpu"]["effective"]["long_term"]["limit_w"], 55.0)
+
+    def test_an_unreadable_limit_does_not_win_as_zero(self):
+        for d in self.rig.cpu.rapl_domains:
+            if "mmio" in d.name:
+                (d / "constraint_0_power_limit_uw").write_text("")
+        eff = self.rig.cpu.effective_constraints()
+        self.assertEqual(eff["long_term"]["limit_w"], 200.0)
+        self.assertEqual(eff["long_term"]["domain"], "intel-rapl:0")
+
+    def test_mon_uses_the_binding_limit(self):
+        # mon draws from snapshot()["cpu"]["effective"]; the raw constraint
+        # list would show the 200 W MSR value on this machine.
+        import inspect
+        src = inspect.getsource(self.ac.cmd_mon)
+        self.assertIn('c["effective"]', src)
+        self.assertNotIn('for k in c["constraints"]}', src)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -148,5 +148,43 @@ class TestDaemonHandover(RigTest):
         self.assertFalse(self.rig.run.ran("systemctl", "stop"))
 
 
+class TestGpuReadout(unittest.TestCase):
+    """The dashboard polls this every couple of seconds, and every nvidia-smi
+    call can wake a runtime-suspended dGPU, so the call count matters."""
+
+    def smi_calls(self, rig):
+        return [c for c in rig.run.calls if c and c[0].endswith("nvidia-smi")]
+
+    def test_the_power_detail_fills_in_an_unreported_limit(self):
+        rig = gpu_rig(self, limit="[N/A]", enforced=110.0)
+        self.assertEqual(rig.ac.snapshot()["gpu"]["power_limit_w"], 110.0)
+
+    def test_one_snapshot_queries_the_csv_once(self):
+        rig = gpu_rig(self, limit="[N/A]")
+        rig.ac.snapshot()
+        csv = [c for c in self.smi_calls(rig) if any("--query-gpu=name" in a for a in c)]
+        self.assertEqual(len(csv), 1)
+
+    def test_the_power_detail_is_reused_between_refreshes(self):
+        rig = gpu_rig(self, limit="[N/A]")
+        rig.ac.snapshot()
+        rig.ac.snapshot()
+        detail = [c for c in self.smi_calls(rig) if "POWER" in c]
+        self.assertEqual(len(detail), 1)
+
+    def test_a_reported_limit_needs_no_detail_at_all(self):
+        rig = gpu_rig(self, limit="80.00")
+        self.assertEqual(rig.ac.snapshot()["gpu"]["power_limit_w"], 80.0)
+        self.assertFalse(any("POWER" in c for c in self.smi_calls(rig)))
+
+    def test_the_read_back_after_a_write_never_uses_the_cache(self):
+        rig = gpu_rig(self, limit="[N/A]", enforced=95.0)
+        rig.ac.snapshot()
+        before = sum("POWER" in c for c in self.smi_calls(rig))
+        rig.gpu.enforced_limit_w()
+        after = sum("POWER" in c for c in self.smi_calls(rig))
+        self.assertEqual(after, before + 1)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -13,10 +13,12 @@ change between minor releases.
   reports 200 W and the MMIO domain caps at 55 W, the slider was handed 200 and
   clamped it to its own maximum, so the handle sat pinned at the top whatever
   the real limit was. Both the sliders and the readout now use the effective
-  limit, the lower of the two, which is what `status` already reported.
+  limit, the lower of the two, which is what `status` already reported. So
+  does `mon`. A domain whose limit cannot be read no longer shows up as 0 W.
 - The GPU power slider showed the vBIOS default rather than the limit actually
   in force, on the many laptops where `power.limit` reads N/A. It now prefers
-  the value read back from `nvidia-smi -q -d POWER`.
+  the value read back from `nvidia-smi -q -d POWER`, reusing a reading for up
+  to 10 seconds, so a dashboard refresh runs one `nvidia-smi` instead of three.
 
 ### Changed
 
@@ -30,6 +32,10 @@ change between minor releases.
   that undid nothing, since fan mode and power limits do not survive a power
   cycle, and it erased the record of which profile to restore.
 - The dashboard shows the active profile in the CPU readout.
+- `install.sh` keeps a boot profile that was edited into the 0.1.0 unit as the
+  new unit's fallback.
+- The probe report checks for `tuned`, `tuned-ppd` and `nbfc_service` as well,
+  and no longer scrubs the distro's own name when the hostname matches it.
 
 ## [0.1.0] - 2026-09-05
 
