@@ -85,23 +85,98 @@ else
 fi
 
 step "3. Dependencies"
+KREL=$(uname -r)
+PM=""
+for c in apt-get dnf pacman; do
+  command -v "$c" >/dev/null && { PM=$c; break; }
+done
+
+# This distro's package name for something the installer needs. The kernel
+# headers are the odd one out: they have to match the running kernel exactly,
+# and each family names that differently.
+pkg_name() {
+  case "$PM:$1" in
+    apt-get:build)   echo build-essential ;;
+    dnf:build)       echo "make gcc" ;;
+    pacman:build)    echo base-devel ;;
+    apt-get:sensors) echo lm-sensors ;;
+    *:sensors)       echo lm_sensors ;;
+    pacman:iasl)     echo acpica ;;
+    *:iasl)          echo acpica-tools ;;
+    pacman:python3)  echo python ;;
+    apt-get:headers) echo "linux-headers-$KREL" ;;
+    # kernel-devel without the version pulls the newest build, which is no use
+    # if you are running an older or third-party kernel.
+    dnf:headers)     echo "kernel-devel-uname-r == $KREL" ;;
+    # Arch records which package a kernel came from (linux, linux-lts, ...)
+    # next to its modules, and the headers are that name plus -headers.
+    pacman:headers)  echo "$(cat "/usr/lib/modules/$KREL/pkgbase" 2>/dev/null || echo linux)-headers" ;;
+    *)               echo "$1" ;;
+  esac
+}
+
+pm_install() {
+  case "$PM" in
+    apt-get) do_ apt-get install -y "$@" ;;
+    dnf)     do_ dnf install -y "$@" ;;
+    pacman)  do_ pacman -S --needed --noconfirm "$@" ;;
+  esac
+}
+
 NEED=()
-command -v make      >/dev/null || NEED+=(build-essential)
+command -v make      >/dev/null || NEED+=(build)
 command -v python3   >/dev/null || NEED+=(python3)
 command -v curl      >/dev/null || NEED+=(curl)
-command -v sensors   >/dev/null || NEED+=(lm-sensors)
-command -v iasl      >/dev/null || NEED+=(acpica-tools)
+command -v sensors   >/dev/null || NEED+=(sensors)
+command -v iasl      >/dev/null || NEED+=(iasl)
 # Only the kernel module needs these, so --no-driver should not drag them in
+WANT_HEADERS=0
 if [ "$NO_DRIVER" = 0 ]; then
   command -v dkms >/dev/null || NEED+=(dkms)
-  [ -d "/lib/modules/$(uname -r)/build" ] || NEED+=("linux-headers-$(uname -r)")
+  [ -d "/lib/modules/$KREL/build" ] || WANT_HEADERS=1
 fi
-if [ ${#NEED[@]} -gt 0 ]; then
-  echo "  installing: ${NEED[*]}"
-  do_ apt-get update -qq
-  do_ apt-get install -y "${NEED[@]}" || warn "apt could not install everything; continuing"
+
+PKGS=()
+for n in "${NEED[@]}"; do
+  read -ra names <<< "$(pkg_name "$n")"
+  PKGS+=("${names[@]}")
+done
+[ "$WANT_HEADERS" = 1 ] && [ -z "$PM" ] && PKGS+=("kernel-headers-for-$KREL")
+if [ -z "$PM" ] && [ ${#PKGS[@]} -gt 0 ]; then
+  warn "no apt-get, dnf or pacman here. Install these yourself and re-run:"
+  warn "  ${PKGS[*]}"
+  WANT_HEADERS=0
+elif [ ${#PKGS[@]} -gt 0 ]; then
+  echo "  installing with $PM: ${PKGS[*]}"
+  [ "$PM" = apt-get ] && do_ apt-get update -qq
+  pm_install "${PKGS[@]}" || warn "$PM could not install everything; continuing"
 else
   ok "all dependencies present"
+fi
+
+# Headers go in on their own, so a kernel with none published does not stop
+# the rest from installing.
+if [ "$WANT_HEADERS" = 1 ]; then
+  HDR=$(pkg_name headers)
+  echo "  installing kernel headers for $KREL: $HDR"
+  [ "$PM" = apt-get ] && [ ${#PKGS[@]} -eq 0 ] && do_ apt-get update -qq
+  pm_install "$HDR" || true
+  if [ "$CHECK" = 0 ] && [ ! -d "/lib/modules/$KREL/build" ]; then
+    warn "no kernel headers for the running kernel $KREL"
+    warn "  DKMS builds against /lib/modules/$KREL/build, which does not exist, and"
+    warn "  $PM found no headers package for this exact kernel."
+    HAVE=""
+    for d in /lib/modules/*/build; do
+      [ -d "$d" ] && HAVE="$HAVE $(basename "$(dirname "$d")")"
+    done
+    if [ -n "$HAVE" ]; then
+      warn "  Headers are installed for:$HAVE"
+      warn "  Fix: reboot into one of those kernels and run this installer again,"
+      warn "  or install headers that match $KREL from wherever that kernel came from."
+    else
+      warn "  Fix: install headers that match $KREL ($HDR), or boot a kernel that has them."
+    fi
+  fi
 fi
 PYV=$(python3 -c 'import sys;print("%d.%d"%sys.version_info[:2])' 2>/dev/null)
 case "$PYV" in
